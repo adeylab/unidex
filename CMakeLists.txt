@@ -57,6 +57,7 @@ add_library(
     src/configuration.cpp
     src/resolved_configuration.cpp
     src/configuration_validation.cpp
+    src/read_architecture.cpp
 )
 
 target_include_directories(

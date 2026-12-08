@@ -3,6 +3,7 @@
 
 #include "unidex/resolved_configuration.hpp"
 #include "unidex/configuration_validation.hpp"
+#include "unidex/read_architecture.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -956,4 +957,245 @@ TEST_CASE(
     REQUIRE_FALSE(report.passed());
 
     REQUIRE(report.error_count() >= 3);
+}
+
+
+TEST_CASE(
+    "Architecture description preserves component order",
+    "[architecture]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg =
+        run.modes[0].configuration;
+
+    cfg["read_structure"] = Json::parse(R"JSON(
+    {
+        "R1": [
+            {"id":"prefix", "type":"adapter"},
+            {"id":"TN5", "type":"barcode"},
+            {"id":"insert_R1", "type":"insert"}
+        ],
+        "I1": [
+            {"id":"index1", "type":"barcode"}
+        ]
+    }
+    )JSON");
+
+    const auto architecture =
+        unidex::describe_architecture(run);
+
+    const auto& streams =
+        architecture["modes"][0]["streams"];
+
+    REQUIRE(streams.size() == 2);
+
+    REQUIRE(streams[0]["name"] == "R1");
+
+    REQUIRE(streams[1]["name"] == "I1");
+
+    REQUIRE(
+        streams[0]["components"][0]["id"]
+        == "prefix"
+    );
+
+    REQUIRE(
+        streams[0]["components"][1]["id"]
+        == "TN5"
+    );
+
+    REQUIRE(
+        streams[0]["components"][2]["id"]
+        == "insert_R1"
+    );
+
+    REQUIRE(
+        streams[0]["components"][2]
+            ["output_membership"][0]
+        == "R1"
+    );
+}
+
+
+TEST_CASE(
+    "Architecture contains resolved barcode summaries",
+    "[architecture]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = validation_fixture(temp);
+
+    const auto architecture =
+        unidex::describe_architecture(run);
+
+    const auto& mode =
+        architecture["modes"][0];
+
+    REQUIRE(
+        architecture["indexes_resolved"]
+        == true
+    );
+
+    REQUIRE(
+        mode["barcodes"]["TN5"]["whitelist"]
+            ["unique_sequences"] == 3
+    );
+
+    REQUIRE(
+        mode["barcodes"]["TN5"]["whitelist"]
+            ["barcode_lengths"]["4"] == 3
+    );
+
+    REQUIRE(
+        mode["metadata_roles"][0]["role"]
+        == "PCR"
+    );
+
+    REQUIRE(
+        mode["metadata_roles"][0]["source"]["tag"]
+        == "RG"
+    );
+
+    REQUIRE(
+        architecture["execution_ready"]
+        == false
+    );
+}
+
+
+TEST_CASE(
+    "Architecture preserves joint recognition settings",
+    "[architecture]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg =
+        run.modes[0].configuration;
+
+    cfg["read_structure"]["R1"] =
+        Json::parse(R"JSON(
+        [
+            {
+                "id":"prefix",
+                "type":"adapter",
+                "joint_group":"proximal"
+            },
+            {
+                "id":"TN5",
+                "type":"barcode",
+                "joint_group":"proximal"
+            },
+            {
+                "id":"insert_R1",
+                "type":"insert"
+            }
+        ]
+        )JSON");
+
+    const auto architecture =
+        unidex::describe_architecture(run);
+
+    const auto& components =
+        architecture["modes"][0]["streams"][0]
+            ["components"];
+
+    REQUIRE(
+        components[0]["definition"]["joint_group"]
+        == "proximal"
+    );
+
+    REQUIRE(
+        components[1]["definition"]["joint_group"]
+        == "proximal"
+    );
+}
+
+
+TEST_CASE(
+    "Disconnected joint recognition groups are rejected",
+    "[validation][architecture]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg =
+        run.modes[0].configuration;
+
+    cfg["read_structure"]["R1"] =
+        Json::parse(R"JSON(
+        [
+            {
+                "id":"prefix",
+                "type":"adapter",
+                "joint_group":"proximal"
+            },
+            {
+                "id":"middle",
+                "type":"discard"
+            },
+            {
+                "id":"TN5",
+                "type":"barcode",
+                "joint_group":"proximal"
+            },
+            {
+                "id":"insert_R1",
+                "type":"insert"
+            }
+        ]
+        )JSON");
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Unknown component types are rejected",
+    "[validation][architecture]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    run.modes[0].configuration
+        ["read_structure"]["R1"][0]["type"]
+        = "unknown_type";
+
+    REQUIRE_FALSE(
+        unidex::validate_configuration(run).passed()
+    );
+}
+
+
+TEST_CASE(
+    "Trimming must reference an output read",
+    "[validation][architecture]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg =
+        run.modes[0].configuration;
+
+    cfg["trimming"]["R2"] =
+        cfg["trimming"]["R1"];
+
+    REQUIRE_FALSE(
+        unidex::validate_configuration(run).passed()
+    );
 }

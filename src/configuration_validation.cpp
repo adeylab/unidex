@@ -564,6 +564,157 @@ void validate_architecture(
 }
 
 
+// Additional architecture consistency checks.
+
+void validate_architecture_consistency(
+    const ResolvedMode& mode,
+    ValidationReport& report
+)
+{
+    const auto structure =
+        field(mode.configuration, "read_structure");
+
+    const std::set<std::string> supported_types = {
+        "barcode",
+        "adapter",
+        "insert",
+        "discard",
+        "umi",
+        "metadata"
+    };
+
+    if (structure.is_object()) {
+
+        for (
+            const auto& [stream, components]
+            : structure.items()
+        ) {
+
+            if (!components.is_array()) {
+                continue;
+            }
+
+            std::set<std::string> closed_groups;
+
+            std::string active_group;
+
+            for (
+                std::size_t i = 0;
+                i < components.size();
+                ++i
+            ) {
+
+                const auto& component =
+                    components.at(i);
+
+                if (!component.is_object()) {
+                    continue;
+                }
+
+                const auto path =
+                    "read_structure."
+                    + stream
+                    + "."
+                    + std::to_string(i);
+
+                const auto type =
+                    field(component, "type");
+
+                if (
+                    type.is_string()
+                    && !supported_types.contains(
+                        type.get<std::string>()
+                    )
+                ) {
+
+                    report.error(
+                        mode.name,
+                        path + ".type",
+                        "Unsupported component type: "
+                        + type.get<std::string>()
+                    );
+                }
+
+                const auto group_value =
+                    field(component, "joint_group");
+
+                std::string group;
+
+                if (!group_value.is_null()) {
+
+                    if (!nonempty_string(group_value)) {
+
+                        report.error(
+                            mode.name,
+                            path + ".joint_group",
+                            "Invalid joint recognition group"
+                        );
+
+                    } else {
+
+                        group =
+                            group_value.get<std::string>();
+                    }
+                }
+
+                if (group != active_group) {
+
+                    if (!active_group.empty()) {
+
+                        closed_groups.insert(
+                            active_group
+                        );
+                    }
+
+                    if (
+                        !group.empty()
+                        && closed_groups.contains(group)
+                    ) {
+
+                        report.error(
+                            mode.name,
+                            path + ".joint_group",
+                            "Noncontiguous joint recognition "
+                            "group: " + group
+                        );
+                    }
+
+                    active_group = group;
+                }
+            }
+        }
+    }
+
+    const auto outputs =
+        field(mode.configuration, "output_reads");
+
+    const auto trimming =
+        field(mode.configuration, "trimming");
+
+    if (
+        outputs.is_object()
+        && trimming.is_object()
+    ) {
+
+        for (
+            const auto& [read, definition]
+            : trimming.items()
+        ) {
+
+            if (!outputs.contains(read)) {
+
+                report.error(
+                    mode.name,
+                    "trimming." + read,
+                    "Trimming refers to an undefined "
+                    "output read"
+                );
+            }
+        }
+    }
+}
+
+
 // Trimming validation.
 
 void validate_trimming(
@@ -941,6 +1092,8 @@ ValidationReport validate_configuration(
         validate_adapters(mode, report);
 
         validate_architecture(mode, report);
+
+        validate_architecture_consistency(mode, report);
 
         validate_trimming(mode, report);
 

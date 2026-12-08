@@ -3,6 +3,7 @@
 #include "unidex/configuration.hpp"
 #include "unidex/resolved_configuration.hpp"
 #include "unidex/configuration_validation.hpp"
+#include "unidex/read_architecture.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -86,6 +87,7 @@ int main(int argc, char** argv)
     bool show_config = false;
     bool resolve_config = false;
     bool validate_config = false;
+    bool show_architecture = false;
     bool include_index_sequences = false;
 
     std::string mode_info;
@@ -135,6 +137,15 @@ int main(int argc, char** argv)
 
     validate_config_option->excludes(show_config_option);
     validate_config_option->excludes(resolve_config_option);
+
+    auto* architecture_option = app.add_flag(
+        "--show-architecture",
+        show_architecture,
+        "Display machine-readable read architecture"
+    )->needs(run_config_option);
+
+    architecture_option->excludes(show_config_option);
+    architecture_option->excludes(validate_config_option);
 
     app.add_flag(
         "--include-index-sequences",
@@ -257,6 +268,7 @@ int main(int argc, char** argv)
                 !show_config
                 && !resolve_config
                 && !validate_config
+                && !show_architecture
             ) {
 
                 throw std::runtime_error(
@@ -281,7 +293,34 @@ int main(int argc, char** argv)
                     overrides
                 );
 
-            if (validate_config) {
+            if (show_architecture) {
+
+                if (resolve_config) {
+
+                    const auto resolved =
+                        unidex::resolve_configuration(
+                            merged,
+                            index_directory
+                        );
+
+                    std::cout
+                        << unidex::describe_architecture(
+                            resolved
+                        ).dump(4)
+                        << '\n';
+
+                } else {
+
+                    std::cout
+                        << unidex::describe_architecture(
+                            merged
+                        ).dump(4)
+                        << '\n';
+                }
+
+                return EXIT_SUCCESS;
+
+            } else if (validate_config) {
 
                 const auto resolved =
                     unidex::resolve_configuration(

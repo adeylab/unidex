@@ -513,3 +513,31 @@ architecture checks are separate development stages.
 Named output_reads objects receive complete inherited
 trimming defaults for each output read.
 
+
+### Per-run architecture reporting
+
+Architecture descriptions are generated dynamically from
+the final resolved run configuration, including all
+run-specific and command-line overrides.
+
+For every execution with reporting enabled, save the
+resolved configuration and architecture description
+before processing sequencing data.
+
+Generate the architecture figure at run initialization.
+
+Reuse the saved architecture description when generating
+the final QC dashboard. Do not reread potentially modified
+mode or global configuration files at run completion.
+
+Architecture figures should use compact layouts suitable
+for inclusion in a multi-panel QC dashboard.
+
+Conditional insert-ending adapters should be represented
+as optional schematic elements rather than mandatory
+read components.
+
+Barcode lengths may be inferred from resolved whitelists
+or complete inline sequence definitions. Do not infer
+barcode lengths from index filenames.
+
