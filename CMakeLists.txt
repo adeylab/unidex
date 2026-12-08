@@ -49,6 +49,33 @@ target_link_libraries(
         PkgConfig::ZLIB
 )
 
+# Core UniDex library
+
+add_library(
+    unidex_core STATIC
+    src/index_registry.cpp
+)
+
+target_include_directories(
+    unidex_core
+    PUBLIC
+        ${PROJECT_SOURCE_DIR}/include
+)
+
+target_link_libraries(
+    unidex_core
+    PUBLIC
+        unidex_dependencies
+)
+
+target_compile_options(
+    unidex_core
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+)
+
 # Main executable
 add_executable(
     unidex
@@ -64,7 +91,7 @@ target_include_directories(
 target_link_libraries(
     unidex
     PRIVATE
-        unidex_dependencies
+        unidex_core
 )
 
 target_compile_definitions(
@@ -96,12 +123,13 @@ if(BUILD_TESTING)
     add_executable(
         unidex_tests
         tests/unit/test_dependencies.cpp
+        tests/unit/test_index_registry.cpp
     )
 
     target_link_libraries(
         unidex_tests
         PRIVATE
-            unidex_dependencies
+            unidex_core
             Catch2::Catch2WithMain
     )
 

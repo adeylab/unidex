@@ -1,0 +1,2462 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://unidex.local/schemas/common.schema.json",
+    "$defs": {
+        "paths": {
+            "type": "object",
+            "properties": {
+                "input": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "output": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "modes": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "indexes": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "reporting": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "temporary": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "legacy_modes": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "illumina_discovery": {
+            "type": "object",
+            "properties": {
+                "recursive": {
+                    "type": "boolean"
+                },
+                "file_prefix": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "patterns": {
+                    "type": "object",
+                    "properties": {
+                        "R1": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "I1": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "I2": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "R2": {
+                            "type": "string",
+                            "minLength": 1
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
+                },
+                "lane_detection": {
+                    "enum": [
+                        "auto"
+                    ]
+                },
+                "lane_order": {
+                    "enum": [
+                        "ascending",
+                        "descending"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "generic_discovery": {
+            "type": "object",
+            "properties": {
+                "recursive": {
+                    "type": "boolean"
+                },
+                "patterns": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    }
+                },
+                "exclude_patterns": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    }
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "discovery": {
+            "type": "object",
+            "properties": {
+                "illumina": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/illumina_discovery"
+                },
+                "ultima": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/generic_discovery"
+                },
+                "generic": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/generic_discovery"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "input_validation": {
+            "type": "object",
+            "properties": {
+                "check_read_names": {
+                    "type": "boolean"
+                },
+                "check_sequence_quality_lengths": {
+                    "type": "boolean"
+                },
+                "check_stream_synchronization": {
+                    "type": "boolean"
+                },
+                "on_invalid_record": {
+                    "enum": [
+                        "error",
+                        "skip"
+                    ]
+                },
+                "on_unsynchronized_reads": {
+                    "enum": [
+                        "error"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "wait_for_input": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "poll_interval_seconds": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "stable_interval_seconds": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "timeout_hours": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "completion_marker": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "alignment_input": {
+            "type": "object",
+            "properties": {
+                "reference": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "require_unaligned": {
+                    "type": "boolean"
+                },
+                "include_secondary": {
+                    "type": "boolean"
+                },
+                "include_supplementary": {
+                    "type": "boolean"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "stream_source": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "enum": [
+                        "alignment_sequence",
+                        "alignment_tag",
+                        "alignment_read1",
+                        "alignment_read2",
+                        "fastq"
+                    ]
+                },
+                "tag": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "input_streams": {
+            "type": "object",
+            "properties": {
+                "R1": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/stream_source"
+                        }
+                    ]
+                },
+                "I1": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/stream_source"
+                        }
+                    ]
+                },
+                "I2": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/stream_source"
+                        }
+                    ]
+                },
+                "R2": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/stream_source"
+                        }
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "input": {
+            "type": "object",
+            "properties": {
+                "platform": {
+                    "enum": [
+                        "auto",
+                        "illumina",
+                        "ultima",
+                        "generic"
+                    ]
+                },
+                "format": {
+                    "enum": [
+                        "auto",
+                        "fastq",
+                        "bam",
+                        "cram"
+                    ]
+                },
+                "layout": {
+                    "enum": [
+                        "single_end",
+                        "paired_end"
+                    ]
+                },
+                "required_streams": {
+                    "type": "array",
+                    "items": {
+                        "enum": [
+                            "R1",
+                            "I1",
+                            "I2",
+                            "R2"
+                        ]
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "reverse_complement_streams": {
+                    "type": "array",
+                    "items": {
+                        "enum": [
+                            "R1",
+                            "I1",
+                            "I2",
+                            "R2"
+                        ]
+                    },
+                    "uniqueItems": true
+                },
+                "directory": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "files": {
+                    "anyOf": [
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "manifest": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "streams": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/input_streams"
+                },
+                "alignment": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/alignment_input"
+                },
+                "discovery": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/discovery"
+                },
+                "validation": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/input_validation"
+                },
+                "wait_for_input": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/wait_for_input"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "processing": {
+            "type": "object",
+            "properties": {
+                "threads": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "input_threads": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "processing_threads": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "output_threads": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "batch_size": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "queue_batches": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_memory_gb": {
+                    "anyOf": [
+                        {
+                            "type": "number",
+                            "minimum": 0.001
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_reads": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "preserve_read_order": {
+                    "type": "boolean"
+                },
+                "mode_assignment": {
+                    "enum": [
+                        "all",
+                        "first",
+                        "unique"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "index_registry": {
+            "type": "object",
+            "properties": {
+                "extensions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "allow_custom_paths": {
+                    "type": "boolean"
+                },
+                "allow_multiple_sets": {
+                    "type": "boolean"
+                },
+                "deduplicate_identical_entries": {
+                    "type": "boolean"
+                },
+                "on_conflicting_id": {
+                    "enum": [
+                        "error"
+                    ]
+                },
+                "on_missing_set": {
+                    "enum": [
+                        "error"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "barcode_matching": {
+            "type": "object",
+            "properties": {
+                "distance_metric": {
+                    "enum": [
+                        "exact",
+                        "hamming",
+                        "edit"
+                    ]
+                },
+                "max_distance": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "max_insertions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_deletions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_substitutions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "ambiguous_assignment": {
+                    "enum": [
+                        "reject"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "barcode_defaults": {
+            "type": "object",
+            "properties": {
+                "distance_metric": {
+                    "enum": [
+                        "exact",
+                        "hamming",
+                        "edit"
+                    ]
+                },
+                "max_distance": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "max_insertions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_deletions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_substitutions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "ambiguous_assignment": {
+                    "enum": [
+                        "reject"
+                    ]
+                },
+                "reverse_complement": {
+                    "type": "boolean"
+                },
+                "output_representation": {
+                    "enum": [
+                        "sequence",
+                        "canonical_sequence",
+                        "observed_sequence",
+                        "id",
+                        "qualified_id"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "barcode_source": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "enum": [
+                        "sequence",
+                        "alignment_tag",
+                        "read_name",
+                        "filename",
+                        "constant",
+                        "manifest"
+                    ]
+                },
+                "tag": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "field": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "pattern": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "capture_group": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "value": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "validate_against_manifest": {
+                    "type": "boolean"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "inline_barcode_sequences": {
+            "anyOf": [
+                {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[ACGTNacgtn]+$"
+                    },
+                    "uniqueItems": true
+                },
+                {
+                    "type": "object",
+                    "patternProperties": {
+                        "^_comment": {},
+                        "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                            "type": "string",
+                            "pattern": "^[ACGTNacgtn]+$"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                {
+                    "type": "null"
+                }
+            ]
+        },
+        "index_selection": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "minLength": 1
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "set": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "ids": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "minItems": 1,
+                            "uniqueItems": true
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                        "set",
+                        "ids"
+                    ]
+                }
+            ]
+        },
+        "barcode": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode_source"
+                },
+                "indexes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/index_selection"
+                    },
+                    "uniqueItems": true
+                },
+                "sequences": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/inline_barcode_sequences"
+                },
+                "matching": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode_matching"
+                },
+                "reverse_complement": {
+                    "type": "boolean"
+                },
+                "output_representation": {
+                    "enum": [
+                        "sequence",
+                        "canonical_sequence",
+                        "observed_sequence",
+                        "id",
+                        "qualified_id"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "barcodes": {
+            "type": "object",
+            "patternProperties": {
+                "^_comment": {},
+                "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode"
+                }
+            },
+            "additionalProperties": false
+        },
+        "adapter_matching": {
+            "type": "object",
+            "properties": {
+                "distance_metric": {
+                    "enum": [
+                        "exact",
+                        "hamming",
+                        "edit"
+                    ]
+                },
+                "max_distance": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "minimum_overlap": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "max_insertions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_deletions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "max_substitutions": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "ambiguous_boundary": {
+                    "enum": [
+                        "reject"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "adapter_defaults": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter_matching"
+        },
+        "adapter": {
+            "type": "object",
+            "properties": {
+                "sequences": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[ACGTNacgtn]+$"
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "matching": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter_matching"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "adapters": {
+            "type": "object",
+            "patternProperties": {
+                "^_comment": {},
+                "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter"
+                }
+            },
+            "additionalProperties": false
+        },
+        "component_search": {
+            "type": "object",
+            "properties": {
+                "method": {
+                    "enum": [
+                        "anchored",
+                        "window"
+                    ]
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "max_offset": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "start": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "end": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "match_selection": {
+                    "enum": [
+                        "best_unique",
+                        "first_valid"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "insert_end": {
+            "type": "object",
+            "properties": {
+                "method": {
+                    "enum": [
+                        "read_end",
+                        "adapter_or_read_end",
+                        "adapter"
+                    ]
+                },
+                "adapter": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "match_selection": {
+                    "enum": [
+                        "first_valid",
+                        "best_unique"
+                    ]
+                },
+                "minimum_insert_length": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "component_barcode": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "search": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_search"
+                },
+                "type": {
+                    "const": "barcode"
+                },
+                "joint_group": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "length": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "minimum_length": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "maximum_length": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "component_adapter": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "search": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_search"
+                },
+                "type": {
+                    "const": "adapter"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "joint_group": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "component_insert": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "search": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_search"
+                },
+                "type": {
+                    "const": "insert"
+                },
+                "length": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "const": "remaining"
+                        }
+                    ]
+                },
+                "end": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/insert_end"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "type",
+                "id"
+            ]
+        },
+        "component_discard": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "search": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_search"
+                },
+                "type": {
+                    "const": "discard"
+                },
+                "length": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "type",
+                "length"
+            ]
+        },
+        "component_umi": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "search": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_search"
+                },
+                "type": {
+                    "const": "umi"
+                },
+                "length": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "maximum_ambiguous_bases": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "minimum_base_quality": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "type",
+                "id",
+                "length"
+            ]
+        },
+        "component_metadata": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "position": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        {
+                            "enum": [
+                                "start",
+                                "next"
+                            ]
+                        }
+                    ]
+                },
+                "search": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_search"
+                },
+                "type": {
+                    "const": "metadata"
+                },
+                "length": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "maximum_ambiguous_bases": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "minimum_base_quality": {
+                    "type": "integer",
+                    "minimum": 0
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "type",
+                "id",
+                "length"
+            ]
+        },
+        "read_component": {
+            "oneOf": [
+                {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_barcode"
+                },
+                {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_adapter"
+                },
+                {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_insert"
+                },
+                {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_discard"
+                },
+                {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_umi"
+                },
+                {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/component_metadata"
+                }
+            ]
+        },
+        "read_structure": {
+            "type": "object",
+            "properties": {
+                "R1": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_component"
+                    },
+                    "minItems": 1
+                },
+                "I1": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_component"
+                    },
+                    "minItems": 1
+                },
+                "I2": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_component"
+                    },
+                    "minItems": 1
+                },
+                "R2": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_component"
+                    },
+                    "minItems": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "assignment": {
+            "type": "object",
+            "properties": {
+                "required_barcodes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "ambiguous_boundary": {
+                    "enum": [
+                        "reject"
+                    ]
+                },
+                "allowed_barcode_combinations": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "output_read": {
+            "type": "object",
+            "properties": {
+                "components": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "minItems": 1
+                },
+                "reverse_complement": {
+                    "type": "boolean"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "output_reads": {
+            "type": "object",
+            "properties": {
+                "R1": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/output_read"
+                },
+                "R2": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/output_read"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "quality_trimming": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "method": {
+                    "enum": [
+                        "sliding_window"
+                    ]
+                },
+                "minimum_quality": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 93
+                },
+                "window_size": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "ends": {
+                    "type": "array",
+                    "items": {
+                        "enum": [
+                            "5prime",
+                            "3prime"
+                        ]
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "adapter_trimming": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "adapters": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "ends": {
+                    "type": "array",
+                    "items": {
+                        "enum": [
+                            "5prime",
+                            "3prime"
+                        ]
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "max_rounds": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "trim_partial_matches": {
+                    "type": "boolean"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "residual_trimming": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "5prime_sequences": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[ACGTNacgtn]+$"
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "3prime_sequences": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^[ACGTNacgtn]+$"
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "distance_metric": {
+                    "enum": [
+                        "exact",
+                        "hamming",
+                        "edit"
+                    ]
+                },
+                "max_distance": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "minimum_overlap": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "max_rounds": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "internal_adapter_cleanup": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "adapters": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "max_distance": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "action": {
+                    "enum": [
+                        "truncate_at_first_match"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "sequence_filters": {
+            "type": "object",
+            "properties": {
+                "maximum_N_fraction": {
+                    "anyOf": [
+                        {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "minimum_mean_quality": {
+                    "anyOf": [
+                        {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 93
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "maximum_homopolymer_length": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "minimum_entropy": {
+                    "anyOf": [
+                        {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "trimming_defaults": {
+            "type": "object",
+            "properties": {
+                "trim_5prime": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "trim_3prime": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "minimum_length": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "maximum_length": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "quality_trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/quality_trimming"
+                },
+                "adapter_trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter_trimming"
+                },
+                "residual_trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/residual_trimming"
+                },
+                "internal_adapter_cleanup": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/internal_adapter_cleanup"
+                },
+                "sequence_filters": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/sequence_filters"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "read_trimming": {
+            "type": "object",
+            "properties": {
+                "trim_5prime": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "trim_3prime": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "minimum_length": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "maximum_length": {
+                    "anyOf": [
+                        {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "quality_trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/quality_trimming"
+                },
+                "adapter_trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter_trimming"
+                },
+                "residual_trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/residual_trimming"
+                },
+                "internal_adapter_cleanup": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/internal_adapter_cleanup"
+                },
+                "sequence_filters": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/sequence_filters"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "trimming": {
+            "type": "object",
+            "properties": {
+                "R1": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_trimming"
+                },
+                "R2": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_trimming"
+                },
+                "pair_filter": {
+                    "enum": [
+                        "require_both",
+                        "allow_singletons"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "read_names": {
+            "type": "object",
+            "properties": {
+                "style": {
+                    "enum": [
+                        "legacy",
+                        "custom"
+                    ]
+                },
+                "barcode_order": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "barcode_separator": {
+                    "type": "string"
+                },
+                "metadata_order": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "metadata_format": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "metadata_separator": {
+                    "type": "string"
+                },
+                "counter_scope": {
+                    "enum": [
+                        "run",
+                        "mode",
+                        "sample",
+                        "barcode_combination"
+                    ]
+                },
+                "preserve_original_name": {
+                    "type": "boolean"
+                },
+                "template": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "annotation_key": {
+            "type": "object",
+            "properties": {
+                "barcode": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "representation": {
+                    "enum": [
+                        "sequence",
+                        "canonical_sequence",
+                        "observed_sequence",
+                        "id",
+                        "qualified_id"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "barcode"
+            ]
+        },
+        "annotations": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "file": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "match_by": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/annotation_key"
+                    },
+                    "minItems": 1
+                },
+                "sample_column": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "on_duplicate_assignment": {
+                    "enum": [
+                        "error"
+                    ]
+                },
+                "unassigned_sample_name": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "alignment_tag": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "enum": [
+                        "barcode",
+                        "barcode_combination",
+                        "annotation",
+                        "umi",
+                        "metadata",
+                        "constant",
+                        "original_tag"
+                    ]
+                },
+                "id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "barcodes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "representation": {
+                    "enum": [
+                        "sequence",
+                        "canonical_sequence",
+                        "observed_sequence",
+                        "id",
+                        "qualified_id"
+                    ]
+                },
+                "separator": {
+                    "type": "string"
+                },
+                "field": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "tag": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "value": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "alignment_tags": {
+            "type": "object",
+            "patternProperties": {
+                "^_comment": {},
+                "^[A-Za-z][A-Za-z0-9]$": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/alignment_tag"
+                }
+            },
+            "additionalProperties": false
+        },
+        "output": {
+            "type": "object",
+            "properties": {
+                "directory": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "format": {
+                    "enum": [
+                        "fastq",
+                        "bam",
+                        "cram"
+                    ]
+                },
+                "fastq": {
+                    "type": "object",
+                    "properties": {
+                        "compression": {
+                            "enum": [
+                                "gzip",
+                                "none"
+                            ]
+                        },
+                        "compression_level": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 12
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
+                },
+                "bam": {
+                    "type": "object",
+                    "properties": {
+                        "compression_level": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
+                },
+                "cram": {
+                    "type": "object",
+                    "properties": {
+                        "compression_level": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9
+                        },
+                        "reference": {
+                            "anyOf": [
+                                {
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
+                        },
+                        "reference_free": {
+                            "type": "boolean"
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
+                },
+                "partition_by": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "filename_template": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "write_assigned": {
+                    "type": "boolean"
+                },
+                "write_unassigned": {
+                    "type": "boolean"
+                },
+                "write_failed": {
+                    "type": "boolean"
+                },
+                "write_singletons": {
+                    "type": "boolean"
+                },
+                "failed_reads": {
+                    "type": "object",
+                    "properties": {
+                        "content": {
+                            "enum": [
+                                "original",
+                                "processed"
+                            ]
+                        },
+                        "include_index_reads": {
+                            "type": "boolean"
+                        },
+                        "partition_by_failure_reason": {
+                            "type": "boolean"
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
+                },
+                "alignment_tags": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/alignment_tags"
+                },
+                "atomic_publish": {
+                    "type": "boolean"
+                },
+                "validate_output": {
+                    "type": "boolean"
+                },
+                "overwrite_existing": {
+                    "type": "boolean"
+                },
+                "max_open_files": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "qc": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "text_report": {
+                    "type": "boolean"
+                },
+                "json_report": {
+                    "type": "boolean"
+                },
+                "barcode_counts": {
+                    "type": "boolean"
+                },
+                "combined_barcode_counts": {
+                    "type": "boolean"
+                },
+                "sample_counts": {
+                    "type": "boolean"
+                },
+                "barcode_correction_statistics": {
+                    "type": "boolean"
+                },
+                "barcode_distance_histograms": {
+                    "type": "boolean"
+                },
+                "barcode_ambiguity_statistics": {
+                    "type": "boolean"
+                },
+                "boundary_ambiguity_statistics": {
+                    "type": "boolean"
+                },
+                "mode_ambiguity_statistics": {
+                    "type": "boolean"
+                },
+                "adapter_match_statistics": {
+                    "type": "boolean"
+                },
+                "adapter_distance_histograms": {
+                    "type": "boolean"
+                },
+                "adapter_position_histograms": {
+                    "type": "boolean"
+                },
+                "residual_adapter_statistics": {
+                    "type": "boolean"
+                },
+                "failure_reasons": {
+                    "type": "boolean"
+                },
+                "read_length_histograms": {
+                    "type": "boolean"
+                },
+                "quality_statistics": {
+                    "type": "boolean"
+                },
+                "runtime_statistics": {
+                    "type": "boolean"
+                },
+                "save_resolved_configuration": {
+                    "type": "boolean"
+                },
+                "save_index_fingerprints": {
+                    "type": "boolean"
+                },
+                "umi_statistics": {
+                    "type": "boolean"
+                },
+                "per_combined_barcode_statistics": {
+                    "type": "boolean"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "dashboard": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "formats": {
+                    "type": "array",
+                    "items": {
+                        "enum": [
+                            "png",
+                            "pdf",
+                            "html"
+                        ]
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
+                "theme": {
+                    "enum": [
+                        "light",
+                        "dark"
+                    ]
+                },
+                "dpi": {
+                    "type": "integer",
+                    "minimum": 72,
+                    "maximum": 1200
+                },
+                "width_inches": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 30
+                },
+                "sections": {
+                    "type": "array",
+                    "items": {
+                        "enum": [
+                            "run_summary",
+                            "read_architecture",
+                            "parameters",
+                            "read_outcomes",
+                            "barcode_correction",
+                            "barcode_representation",
+                            "barcode_ambiguity",
+                            "boundary_ambiguity",
+                            "mode_ambiguity",
+                            "mode_overlap",
+                            "adapter_statistics",
+                            "read_lengths",
+                            "sequence_quality",
+                            "sample_representation",
+                            "barcode_combination_depth",
+                            "computational_performance"
+                        ]
+                    },
+                    "uniqueItems": true
+                },
+                "hide_empty_sections": {
+                    "type": "boolean"
+                },
+                "title": {
+                    "type": "string",
+                    "minLength": 1
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "logging": {
+            "type": "object",
+            "properties": {
+                "level": {
+                    "enum": [
+                        "debug",
+                        "info",
+                        "warning",
+                        "error"
+                    ]
+                },
+                "report_every_reads": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "report_every_seconds": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "write_log_file": {
+                    "type": "boolean"
+                },
+                "write_to_stderr": {
+                    "type": "boolean"
+                },
+                "timestamps": {
+                    "type": "boolean"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "slack": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "command": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "channel_environment_variable": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "token_environment_variable": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "notify_start": {
+                    "type": "boolean"
+                },
+                "notify_completion": {
+                    "type": "boolean"
+                },
+                "notify_failure": {
+                    "type": "boolean"
+                },
+                "notify_progress": {
+                    "type": "boolean"
+                },
+                "progress_interval_minutes": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "attach_dashboard": {
+                    "type": "boolean"
+                },
+                "dashboard_format": {
+                    "enum": [
+                        "png",
+                        "pdf"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "legacy_compatibility": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "prefer_json_modes": {
+                    "type": "boolean"
+                },
+                "warn_on_deprecated_flags": {
+                    "type": "boolean"
+                },
+                "ignore_deprecated_flags": {
+                    "type": "boolean"
+                },
+                "deprecated_flags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "uniqueItems": true
+                },
+                "wildcard_annotations": {
+                    "enum": [
+                        "unsupported"
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "mode_overrides": {
+            "type": "object",
+            "properties": {
+                "input": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/input"
+                },
+                "processing": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/processing"
+                },
+                "output": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/output"
+                },
+                "read_names": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_names"
+                },
+                "annotations": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/annotations"
+                },
+                "qc": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/qc"
+                },
+                "dashboard": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/dashboard"
+                },
+                "logging": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/logging"
+                },
+                "slack": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/slack"
+                },
+                "barcode_defaults": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode_defaults"
+                },
+                "adapter_defaults": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter_defaults"
+                },
+                "trimming_defaults": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/trimming_defaults"
+                },
+                "barcodes": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcodes"
+                },
+                "adapters": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapters"
+                },
+                "read_structure": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_structure"
+                },
+                "assignment": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/assignment"
+                },
+                "output_reads": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/output_reads"
+                },
+                "trimming": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/trimming"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
+        "mode_selection": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]+$"
+                },
+                "overrides": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/mode_overrides"
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "name"
+            ]
+        }
+    }
+}

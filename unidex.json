@@ -1,30 +1,22 @@
 {
     "_comment": "UniDex installation-wide configuration. Mode, run and CLI settings can override applicable defaults.",
-
     "schema_version": 1,
-
     "paths": {
         "_comment": "Relative installation paths are resolved against UNIDEX_ROOT.",
-
         "input": "/home/groups/ravnica/fastq",
         "output": "/home/groups/ravnica/demultiplex",
         "modes": "modes",
         "indexes": "indexes",
         "reporting": "reporting",
         "temporary": null,
-
         "legacy_modes": "/home/groups/ravnica/demultiplex/unidex_modes.cfg"
     },
-
     "input": {
         "_comment": "Platform-independent input handling.",
-
         "platform": "auto",
         "format": "auto",
-
         "discovery": {
             "_comment": "Platform-specific rules for automatic input discovery.",
-
             "illumina": {
                 "recursive": false,
                 "file_prefix": "Undetermined",
@@ -37,16 +29,16 @@
                 "lane_detection": "auto",
                 "lane_order": "ascending"
             },
-
             "ultima": {
                 "recursive": true,
-                "patterns": ["*.cram"],
+                "patterns": [
+                    "*.cram"
+                ],
                 "exclude_patterns": [
                     "*_unmatched.cram",
                     "*UNKN*"
                 ]
             },
-
             "generic": {
                 "recursive": false,
                 "patterns": [
@@ -59,20 +51,16 @@
                 ]
             }
         },
-
         "validation": {
             "_comment": "Check sequencing records and associated input streams.",
-
             "check_read_names": true,
             "check_sequence_quality_lengths": true,
             "check_stream_synchronization": true,
             "on_invalid_record": "error",
             "on_unsynchronized_reads": "error"
         },
-
         "wait_for_input": {
             "_comment": "Optional delayed execution. A completion marker is preferable to file-size stability alone.",
-
             "enabled": false,
             "poll_interval_seconds": 60,
             "stable_interval_seconds": 300,
@@ -80,167 +68,140 @@
             "completion_marker": null
         }
     },
-
     "processing": {
         "_comment": "Thread settings define a total budget. Null stage-specific counts request automatic allocation.",
-
         "threads": 8,
         "input_threads": null,
         "processing_threads": null,
         "output_threads": null,
-
         "_comment_memory": "Bound internal queues by both records and memory.",
-
         "batch_size": 10000,
         "queue_batches": null,
         "max_memory_gb": null,
-
         "_comment_limit": "Zero means process all input records.",
-
         "max_reads": 0,
-
         "preserve_read_order": true,
         "mode_assignment": "all"
     },
-
     "index_registry": {
         "_comment": "Named index sets resolve against files in the indexes directory. Custom sets must use explicit paths.",
-
-        "extensions": [".tsv", ".txt"],
+        "extensions": [
+            ".tsv",
+            ".txt"
+        ],
         "allow_custom_paths": true,
         "allow_multiple_sets": true,
         "deduplicate_identical_entries": true,
         "on_conflicting_id": "error",
         "on_missing_set": "error"
     },
-
     "barcode_defaults": {
         "_comment": "General matching defaults. Barcode length is inferred from the selected index sets.",
-
         "distance_metric": "hamming",
         "max_distance": 2,
         "ambiguous_assignment": "reject",
         "reverse_complement": false,
         "output_representation": "sequence"
     },
-
     "adapter_defaults": {
         "_comment": "Generic matching parameters only. Adapter sequences must be defined in individual modes.",
-
         "distance_metric": "edit",
         "max_distance": 2,
         "minimum_overlap": 8,
         "ambiguous_boundary": "reject"
     },
-
     "trimming_defaults": {
         "_comment": "Do not alter retained insert sequence unless a mode or run requests trimming.",
-
         "trim_5prime": 0,
         "trim_3prime": 0,
         "minimum_length": 0,
         "maximum_length": null,
-
         "quality_trimming": {
             "enabled": false,
             "method": "sliding_window",
             "minimum_quality": 20,
             "window_size": 4,
-            "ends": ["3prime"]
+            "ends": [
+                "3prime"
+            ]
         }
     },
-
     "output": {
         "_comment": "Supported output formats are FASTQ, unaligned BAM and unaligned CRAM.",
-
         "format": "fastq",
-
         "fastq": {
             "compression": "gzip",
             "compression_level": 2
         },
-
         "bam": {
             "compression_level": 2
         },
-
         "cram": {
             "compression_level": 2,
             "reference": null,
             "reference_free": true
         },
-
-        "partition_by": ["mode"],
-
+        "partition_by": [
+            "mode"
+        ],
         "filename_template": "{run}.{mode}.{partition}.{read}.{extension}",
-
         "write_assigned": true,
         "write_unassigned": true,
         "write_failed": true,
         "write_singletons": false,
-
         "atomic_publish": true,
         "validate_output": true,
         "overwrite_existing": false,
         "max_open_files": 128
     },
-
     "read_names": {
         "_comment": "Default to the established UniDex FASTQ naming convention.",
-
         "style": "legacy",
         "barcode_separator": "",
         "metadata_separator": ":",
         "counter_scope": "mode",
         "preserve_original_name": false
     },
-
     "annotations": {
         "_comment": "Exact matching against selected corrected barcode identities. Wildcards are not supported.",
-
         "enabled": false,
         "on_duplicate_assignment": "error",
         "unassigned_sample_name": "unassigned"
     },
-
     "qc": {
         "_comment": "Collect statistics during processing without rereading sequencing files.",
-
         "enabled": true,
         "text_report": true,
         "json_report": true,
-
         "barcode_counts": true,
         "combined_barcode_counts": true,
         "sample_counts": true,
-
         "barcode_correction_statistics": true,
         "barcode_distance_histograms": true,
         "barcode_ambiguity_statistics": true,
-
         "adapter_match_statistics": true,
         "adapter_distance_histograms": true,
         "adapter_position_histograms": true,
         "residual_adapter_statistics": true,
-
         "failure_reasons": true,
         "read_length_histograms": true,
         "quality_statistics": true,
         "runtime_statistics": true,
-
         "save_resolved_configuration": true,
-        "save_index_fingerprints": true
+        "save_index_fingerprints": true,
+        "boundary_ambiguity_statistics": true,
+        "mode_ambiguity_statistics": true
     },
-
     "dashboard": {
         "_comment": "Generate a compact visual summary suitable for archiving and Slack delivery.",
-
         "enabled": true,
-        "formats": ["png", "pdf"],
+        "formats": [
+            "png",
+            "pdf"
+        ],
         "theme": "light",
         "dpi": 180,
         "width_inches": 12,
-
         "sections": [
             "run_summary",
             "read_architecture",
@@ -253,15 +214,16 @@
             "sequence_quality",
             "sample_representation",
             "barcode_combination_depth",
-            "computational_performance"
+            "computational_performance",
+            "barcode_ambiguity",
+            "boundary_ambiguity",
+            "mode_ambiguity",
+            "mode_overlap"
         ],
-
         "hide_empty_sections": true
     },
-
     "logging": {
         "_comment": "Runtime reporting and progress updates.",
-
         "level": "info",
         "report_every_reads": 1000000,
         "report_every_seconds": 60,
@@ -269,39 +231,30 @@
         "write_to_stderr": true,
         "timestamps": true
     },
-
     "slack": {
         "_comment": "Use the laboratory Slack CLI and environment-based authentication. Never store credentials in configuration files.",
-
         "enabled": false,
         "command": "slack",
-
         "channel_environment_variable": "SLACK_CHANNEL",
         "token_environment_variable": "SLACK_BOT_TOKEN",
-
         "notify_start": true,
         "notify_completion": true,
         "notify_failure": true,
         "notify_progress": false,
-
         "progress_interval_minutes": 60,
         "attach_dashboard": true,
         "dashboard_format": "png"
     },
-
     "legacy_compatibility": {
         "_comment": "Translate supported legacy modes into the same internal representation as JSON modes.",
-
         "enabled": true,
         "prefer_json_modes": true,
         "warn_on_deprecated_flags": true,
         "ignore_deprecated_flags": true,
-
         "deprecated_flags": [
             "ascii",
             "batch"
         ],
-
         "wildcard_annotations": "unsupported"
     }
 }

@@ -1,18 +1,14 @@
 {
-    "_comment": "Example of an Ultima run with preparation-specific barcode sets.",
-
+    "_comment": "Example Ultima run. Select only the index plates used in the actual library preparation.",
     "schema_version": 1,
     "run": "451697-20261130_2136",
     "mode": "scMET_ultima",
-
     "input": {
         "directory": "Globus/CRO-1536/451697-20261130_2136"
     },
-
     "processing": {
         "threads": 40
     },
-
     "barcodes": {
         "LIG": {
             "indexes": [
@@ -20,16 +16,17 @@
                 "sciMETv3_ligation_plate2"
             ]
         },
-
         "TN5": {
-            "indexes": ["sciMETv3_Tn5_MS8"]
+            "indexes": [
+                "sciMET_Tn5_plate1",
+                "sciMET_Tn5_plate2",
+                "sciMET_Tn5_plate3"
+            ]
         }
     },
-
     "output": {
         "format": "cram"
     },
-
     "slack": {
         "enabled": true
     }

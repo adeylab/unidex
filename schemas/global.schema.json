@@ -1,0 +1,62 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://unidex.local/schemas/global.schema.json",
+    "type": "object",
+    "properties": {
+        "schema_version": {
+            "const": 1
+        },
+        "paths": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/paths"
+        },
+        "index_registry": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/index_registry"
+        },
+        "legacy_compatibility": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/legacy_compatibility"
+        },
+        "input": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/input"
+        },
+        "processing": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/processing"
+        },
+        "output": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/output"
+        },
+        "read_names": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/read_names"
+        },
+        "annotations": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/annotations"
+        },
+        "qc": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/qc"
+        },
+        "dashboard": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/dashboard"
+        },
+        "logging": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/logging"
+        },
+        "slack": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/slack"
+        },
+        "barcode_defaults": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode_defaults"
+        },
+        "adapter_defaults": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/adapter_defaults"
+        },
+        "trimming_defaults": {
+            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/trimming_defaults"
+        }
+    },
+    "patternProperties": {
+        "^_comment": {}
+    },
+    "additionalProperties": false,
+    "required": [
+        "schema_version"
+    ]
+}

@@ -272,3 +272,104 @@ base from the 5-prime end of the retained R2 sequence.
 
 Validate the mosaic end sequence and matching tolerance against
 historical sequencing datasets.
+
+### Inline barcode definitions
+
+Barcode sequences may be defined directly in mode or run JSON.
+
+The sequences field accepts:
+
+- An array of nucleotide sequences.
+- An object mapping identifiers to nucleotide sequences.
+
+Registry index sets, custom index files, and inline sequences
+may be combined within a barcode role.
+
+All sources use the same matching and correction engine.
+
+Inline sequences are specified in canonical orientation.
+Reverse complement settings apply equally to all sources.
+
+An empty indexes array clears inherited index files.
+
+The sequences field is replaced as a complete unit during
+configuration merging, including when it is an object.
+
+An empty array, empty object, or null clears inherited
+inline sequences.
+
+Sequence-derived barcode roles must have at least one
+valid whitelist entry after configuration resolution.
+
+### Index identity namespaces
+
+Index identifiers are local to their source index set.
+
+Different index sets may contain the same local identifier
+associated with different sequences.
+
+This permits multiple 96-well plates with identifiers
+A01 through H12 to be combined.
+
+Conflicting identifier mappings within an individual
+index set remain errors.
+
+Internally retain the index set, local identifier,
+canonical sequence, and sequencing-oriented sequence.
+
+The qualified_id representation combines the index
+set name and local identifier.
+
+Requesting unqualified identifier output when local
+identifiers are not unique across the combined whitelist
+must produce a validation error.
+
+Repeated identical sequences across sources do not
+create sequence-level matching ambiguity. Preserve
+their source provenance.
+
+If multiple source identifiers are associated with
+the same corrected sequence, identifier-based output
+requires an unambiguous identity.
+
+Sequence output remains the default.
+
+### Index subset selection
+
+An entry in the indexes array may be either:
+
+- A string identifying an entire index set.
+- An object containing set and ids fields.
+
+The set field identifies a named registry index set or an
+explicit custom index file.
+
+The ids field contains a nonempty array of exact local
+barcode identifiers.
+
+Identifiers are case-sensitive.
+
+All selected IDs must exist in the source index file.
+
+Sequence-only index files do not support ID selection.
+
+Repeated IDs within a selection are rejected.
+
+The same source may be referenced with multiple selections.
+Overlapping selections are combined without duplicating
+the same physical source entry.
+
+Selection is performed before constructing the matching
+whitelist. Excluded barcode sequences do not participate
+in matching or ambiguity detection.
+
+Validate the complete source file before applying a subset.
+
+Preserve source identity and report available and selected
+barcode counts in the resolved configuration and QC reports.
+
+The indexes array is replaced in its entirety when
+overridden by a higher-priority configuration layer.
+
+Wildcard and range-based identifier selection are not
+supported in the initial implementation.
