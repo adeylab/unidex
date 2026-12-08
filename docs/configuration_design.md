@@ -418,3 +418,57 @@ Run-wide execution settings and compatible physical input
 requirements must be validated before execution.
 
 A shared thread budget is not multiplied by the number of modes.
+
+### Resolved configuration and whitelist materialization
+
+Configuration merging and dependency resolution are
+distinct operations.
+
+The --show-config command displays the merged configuration
+without requiring physical index files to exist.
+
+The --resolve-config command materializes inherited defaults
+and constructs actual mode-specific barcode whitelists.
+
+Sequence-derived barcode roles are resolved using the
+index registry, including:
+
+- Named index sets.
+- Custom index file paths.
+- Selected local barcode identifiers.
+- Inline nucleotide sequences.
+- Sequence normalization and deduplication.
+- Canonical and matching orientations.
+- Identifier representation validation.
+
+Metadata-derived barcode roles do not automatically require
+a nucleotide whitelist.
+
+An alignment-tag barcode may obtain its identity directly
+from an RG tag in an input sequencing record.
+
+Whitelist inspection includes source and selection
+statistics, lengths, and identifier availability.
+
+Complete whitelist sequences are excluded from inspection
+output by default.
+
+Use --include-index-sequences with --resolve-config to
+include canonical sequences, matching sequences, and
+source provenance.
+
+Errors during barcode resolution include the mode name
+and barcode role.
+
+A resolved configuration is not necessarily executable.
+
+Until full semantic validation is implemented, inspection
+reports:
+
+    status: resolved_not_validated
+    execution_ready: false
+
+The sciMET Ultima UG100 mode is named:
+
+    sciMET_ultima_UG100
+

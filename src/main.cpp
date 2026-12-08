@@ -1,6 +1,7 @@
 #include <CLI/CLI.hpp>
 #include "unidex/index_registry.hpp"
 #include "unidex/configuration.hpp"
+#include "unidex/resolved_configuration.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -82,6 +83,8 @@ int main(int argc, char** argv)
 
     bool list_modes = false;
     bool show_config = false;
+    bool resolve_config = false;
+    bool include_index_sequences = false;
 
     std::string mode_info;
     std::string run_config;
@@ -108,11 +111,25 @@ int main(int argc, char** argv)
         "Run configuration JSON"
     );
 
-    app.add_flag(
+    auto* show_config_option = app.add_flag(
         "--show-config",
         show_config,
         "Display merged configuration without executing"
     )->needs(run_config_option);
+
+    auto* resolve_config_option = app.add_flag(
+        "--resolve-config",
+        resolve_config,
+        "Materialize defaults and resolve barcode whitelists"
+    )->needs(run_config_option);
+
+    resolve_config_option->excludes(show_config_option);
+
+    app.add_flag(
+        "--include-index-sequences",
+        include_index_sequences,
+        "Include complete whitelist sequences in resolved JSON"
+    )->needs(resolve_config_option);
 
     app.add_option(
         "--global-config",
@@ -225,7 +242,7 @@ int main(int argc, char** argv)
                 return EXIT_SUCCESS;
             }
 
-            if (!show_config) {
+            if (!show_config && !resolve_config) {
 
                 throw std::runtime_error(
                     "Demultiplexing is not implemented yet. "
@@ -249,9 +266,26 @@ int main(int argc, char** argv)
                     overrides
                 );
 
-            std::cout
-                << merged.summary().dump(4)
-                << '\n';
+            if (resolve_config) {
+
+                const auto resolved =
+                    unidex::resolve_configuration(
+                        merged,
+                        index_directory
+                    );
+
+                std::cout
+                    << resolved.summary(
+                        include_index_sequences
+                    ).dump(4)
+                    << '\n';
+
+            } else {
+
+                std::cout
+                    << merged.summary().dump(4)
+                    << '\n';
+            }
 
             return EXIT_SUCCESS;
 

@@ -1,0 +1,595 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+
+#include "unidex/resolved_configuration.hpp"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+
+class ResolutionFixture {
+
+public:
+
+    ResolutionFixture()
+    {
+        std::string pattern =
+            (fs::temp_directory_path()
+                / "unidex-resolve-XXXXXX").string();
+
+        char* directory =
+            ::mkdtemp(pattern.data());
+
+        if (!directory) {
+
+            throw std::runtime_error(
+                "Cannot create test directory"
+            );
+        }
+
+        root = directory;
+
+        fs::create_directories(root / "indexes");
+
+        fs::create_directories(root / "modes");
+
+        write(
+            "indexes/plate1.tsv",
+            "A01\tACGT\n"
+            "A02\tTGCA\n"
+            "A03\tAGTC\n"
+        );
+
+        write(
+            "indexes/plate2.tsv",
+            "A01\tGGCC\n"
+            "A02\tTTAA\n"
+        );
+
+        write("unidex.json", R"JSON(
+        {
+            "schema_version": 1,
+            "paths": {
+                "modes": "modes",
+                "indexes": "indexes"
+            },
+            "barcode_defaults": {
+                "matching": {
+                    "distance_metric": "hamming",
+                    "max_distance": 2
+                },
+                "reverse_complement": false,
+                "output_representation": "sequence"
+            },
+            "adapter_defaults": {
+                "matching": {
+                    "distance_metric": "edit",
+                    "max_distance": 2
+                }
+            },
+            "trimming_defaults": {
+                "trim_5prime": 0,
+                "trim_3prime": 0
+            }
+        }
+        )JSON");
+
+        write("modes/test.json", R"JSON(
+        {
+            "schema_version": 1,
+            "name": "test",
+            "barcodes": {
+                "PCR": {
+                    "source": {
+                        "type": "alignment_tag",
+                        "tag": "RG"
+                    }
+                },
+                "TN5": {
+                    "source": {
+                        "type": "sequence"
+                    },
+                    "indexes": ["plate1"],
+                    "matching": {
+                        "max_distance": 1
+                    }
+                }
+            }
+        }
+        )JSON");
+
+        write("run.json", R"JSON(
+        {
+            "run": "test_run",
+            "mode": "test"
+        }
+        )JSON");
+    }
+
+    ~ResolutionFixture()
+    {
+        std::error_code error;
+
+        fs::remove_all(root, error);
+    }
+
+    void write(
+        const std::string& name,
+        const std::string& contents
+    )
+    {
+        std::ofstream output(root / name);
+
+        output << contents;
+
+        if (!output) {
+
+            throw std::runtime_error(
+                "Cannot create test file"
+            );
+        }
+    }
+
+    unidex::ResolvedRun resolve() const
+    {
+        unidex::ConfigurationPaths paths;
+
+        paths.installation_root = root;
+
+        unidex::ConfigurationResolver resolver(
+            paths
+        );
+
+        const auto merged =
+            resolver.merge_run(
+                root / "run.json"
+            );
+
+        return unidex::resolve_configuration(
+            merged
+        );
+    }
+
+    fs::path root;
+};
+
+}  // anonymous namespace
+
+
+TEST_CASE(
+    "Barcode defaults are materialized",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = temp.resolve();
+
+    const auto& barcode =
+        run.modes[0].barcodes.at("TN5");
+
+    REQUIRE(
+        barcode.configuration["matching"]
+            ["distance_metric"] == "hamming"
+    );
+
+    REQUIRE(
+        barcode.configuration["matching"]
+            ["max_distance"] == 1
+    );
+
+    REQUIRE(
+        barcode.configuration["output_representation"]
+        == "sequence"
+    );
+
+    REQUIRE(
+        barcode.configuration["reverse_complement"]
+        == false
+    );
+}
+
+
+TEST_CASE(
+    "Sequence barcode whitelists are resolved",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = temp.resolve();
+
+    const auto& barcode =
+        run.modes[0].barcodes.at("TN5");
+
+    REQUIRE(barcode.whitelist.has_value());
+
+    REQUIRE(
+        barcode.whitelist->entries.size() == 3
+    );
+
+    REQUIRE(
+        barcode.whitelist->length_counts.at(4)
+        == 3
+    );
+}
+
+
+TEST_CASE(
+    "Alignment tag barcodes do not require whitelists",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = temp.resolve();
+
+    const auto& barcode =
+        run.modes[0].barcodes.at("PCR");
+
+    REQUIRE_FALSE(
+        barcode.whitelist.has_value()
+    );
+
+    REQUIRE(
+        barcode.source_type == "alignment_tag"
+    );
+
+    REQUIRE(
+        barcode.configuration["matching"]
+            ["distance_metric"] == "exact"
+    );
+
+    REQUIRE(
+        barcode.configuration["matching"]
+            ["max_distance"] == 0
+    );
+}
+
+
+TEST_CASE(
+    "Index subsets are resolved from run JSON",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    temp.write("run.json", R"JSON(
+    {
+        "run": "subset_test",
+        "mode": "test",
+        "barcodes": {
+            "TN5": {
+                "indexes": [
+                    {
+                        "set": "plate1",
+                        "ids": ["A01", "A03"]
+                    },
+                    {
+                        "set": "plate2",
+                        "ids": ["A01"]
+                    }
+                ]
+            }
+        }
+    }
+    )JSON");
+
+    const auto run = temp.resolve();
+
+    const auto& whitelist =
+        *run.modes[0].barcodes.at("TN5").whitelist;
+
+    REQUIRE(whitelist.entries.size() == 3);
+
+    REQUIRE(whitelist.selections.size() == 2);
+
+    REQUIRE_FALSE(
+        whitelist.has_unique_local_ids()
+    );
+
+    REQUIRE(
+        whitelist.has_unique_qualified_ids()
+    );
+}
+
+
+TEST_CASE(
+    "Inline barcode overrides replace inherited sets",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    temp.write("run.json", R"JSON(
+    {
+        "run": "inline_test",
+        "mode": "test",
+        "barcodes": {
+            "TN5": {
+                "indexes": [],
+                "sequences": {
+                    "custom01": "ACGTTAAG"
+                },
+                "reverse_complement": true
+            }
+        }
+    }
+    )JSON");
+
+    const auto run = temp.resolve();
+
+    const auto& whitelist =
+        *run.modes[0].barcodes.at("TN5").whitelist;
+
+    REQUIRE(whitelist.entries.size() == 1);
+
+    REQUIRE(
+        whitelist.entries[0].canonical_sequence
+        == "ACGTTAAG"
+    );
+
+    REQUIRE(
+        whitelist.entries[0].matching_sequence
+        == "CTTAACGT"
+    );
+
+    REQUIRE(
+        whitelist.entries[0].origins[0]
+            .id.value()
+        == "custom01"
+    );
+}
+
+
+TEST_CASE(
+    "Index resolution errors include mode and barcode",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    temp.write("run.json", R"JSON(
+    {
+        "run": "invalid_test",
+        "mode": "test",
+        "barcodes": {
+            "TN5": {
+                "indexes": [
+                    {
+                        "set": "plate1",
+                        "ids": ["Z99"]
+                    }
+                ]
+            }
+        }
+    }
+    )JSON");
+
+    REQUIRE_THROWS_WITH(
+        temp.resolve(),
+        "Mode test, barcode TN5: "
+        "Unknown selected barcode ID: plate1:Z99"
+    );
+}
+
+
+TEST_CASE(
+    "Ambiguous local identifier output is rejected",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    temp.write("run.json", R"JSON(
+    {
+        "run": "id_test",
+        "mode": "test",
+        "barcodes": {
+            "TN5": {
+                "indexes": ["plate1", "plate2"],
+                "output_representation": "id"
+            }
+        }
+    }
+    )JSON");
+
+    REQUIRE_THROWS(temp.resolve());
+}
+
+
+TEST_CASE(
+    "Qualified identifier output works across plates",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    temp.write("run.json", R"JSON(
+    {
+        "run": "id_test",
+        "mode": "test",
+        "barcodes": {
+            "TN5": {
+                "indexes": ["plate1", "plate2"],
+                "output_representation": "qualified_id"
+            }
+        }
+    }
+    )JSON");
+
+    REQUIRE_NOTHROW(temp.resolve());
+}
+
+
+TEST_CASE(
+    "Whitelist sequences are optional in inspection",
+    "[resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = temp.resolve();
+
+    const auto brief = run.summary(false);
+
+    const auto detailed = run.summary(true);
+
+    REQUIRE_FALSE(
+        brief["modes"][0]["barcodes"]["TN5"]
+            ["whitelist"].contains("entries")
+    );
+
+    REQUIRE(
+        detailed["modes"][0]["barcodes"]["TN5"]
+            ["whitelist"]["entries"].size() == 3
+    );
+
+    REQUIRE(
+        brief["status"] == "resolved_not_validated"
+    );
+
+    REQUIRE(
+        brief["execution_ready"] == false
+    );
+}
+
+
+TEST_CASE(
+    "Adapter and trimming defaults are inherited",
+    "[resolution]"
+)
+{
+    const auto input = Json::parse(R"JSON(
+    {
+        "adapter_defaults": {
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 2
+            }
+        },
+        "adapters": {
+            "prefix": {
+                "sequence": "ACGTACGT",
+                "matching": {
+                    "max_distance": 1
+                }
+            }
+        },
+        "trimming_defaults": {
+            "trim_5prime": 0,
+            "trim_3prime": 0
+        },
+        "output_reads": ["R1"],
+        "trimming": {
+            "R1": {
+                "trim_3prime": 10
+            }
+        }
+    }
+    )JSON");
+
+    const auto result =
+        unidex::materialize_defaults(input);
+
+    REQUIRE(
+        result["adapters"]["prefix"]["matching"]
+            ["distance_metric"] == "edit"
+    );
+
+    REQUIRE(
+        result["adapters"]["prefix"]["matching"]
+            ["max_distance"] == 1
+    );
+
+    REQUIRE(
+        result["trimming"]["R1"]["trim_5prime"]
+        == 0
+    );
+
+    REQUIRE(
+        result["trimming"]["R1"]["trim_3prime"]
+        == 10
+    );
+}
+
+
+TEST_CASE(
+    "Named output reads inherit complete trimming defaults",
+    "[resolution][trimming]"
+)
+{
+    const auto input = Json::parse(R"JSON(
+    {
+        "trimming_defaults": {
+            "minimum_length": 0,
+            "maximum_length": null,
+            "trim_5prime": 0,
+            "trim_3prime": 0,
+            "quality_trimming": {
+                "enabled": false,
+                "ends": ["3prime"],
+                "method": "sliding_window",
+                "minimum_quality": 20,
+                "window_size": 4
+            }
+        },
+        "output_reads": {
+            "R1": {
+                "components": ["insert_R1"]
+            }
+        },
+        "trimming": {
+            "R1": {
+                "minimum_length": 25,
+                "trim_3prime": 10,
+                "quality_trimming": {
+                    "enabled": false
+                }
+            }
+        }
+    }
+    )JSON");
+
+    const auto result =
+        unidex::materialize_defaults(input);
+
+    const auto& trim =
+        result["trimming"]["R1"];
+
+    REQUIRE(trim["minimum_length"] == 25);
+
+    REQUIRE(trim["maximum_length"].is_null());
+
+    REQUIRE(trim["trim_3prime"] == 10);
+
+    REQUIRE(trim["trim_5prime"] == 0);
+
+    REQUIRE(
+        trim["quality_trimming"]["enabled"]
+        == false
+    );
+
+    REQUIRE(
+        trim["quality_trimming"]["minimum_quality"]
+        == 20
+    );
+
+    REQUIRE(
+        trim["quality_trimming"]["window_size"]
+        == 4
+    );
+
+    REQUIRE(
+        trim["quality_trimming"]["method"]
+        == "sliding_window"
+    );
+}
