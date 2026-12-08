@@ -1,58 +1,62 @@
-# unidex
-Universal demultiplexer for Adey Lab
+# UniDex
 
-To set up, create a line in the config file for your application. Details are in the header for the file.
+High-performance universal sequencing demultiplexer developed
+by the Adey Lab.
 
+## Development status
 
-## Usage:
-```
-unidex [options]
-```
-### Info Options:
-```
-  -L          List modes present in the mode config file
-              Can specifiy a different mode file with -m and it will list modes in that file.
-  -I  [MODE]  Provide info on one or more comma separated modes as detailed in the specified
-              modes file (-m or default).
-```
-### Run Options:
-```
-  -R  [STR]   Run Folder (where fastq files are present)
-  -M  [LIST]  Mode list - modes must be specified in the modes.cfg file
-              Modes must be comma separated and will demultiplex in specified order listed.
-  -l          Delayed mode. Will wait until fastq files are propagated
-              in the specified fastq directory (-r), then will run.
-              Only works when specifying run name, not individual fastq files.
-```
-### Default Options:
-```
-  -O  [STR]   Output folder (def = run name, -R)
-  -d  [INT]   Max allowed hamming distance (def = 2)
-```
-### Default Locations:
-```
-  -r  [PATH]  Fastq folder full path
-  -o  [PATH]  Output folder
-  -m  [STR]   Mode config file
-```
-### Fastq Input (default = auto detect):
-```
-  -1  [STR]   Read 1 fastq
-  -2  [STR]   Index 1 fastq
-  -3  [STR]   Index 2 fastq
-  -4  [STR]   Read 2 fastq
-```
-### Other Options:
-```
-  -A  [STR]   Annotation file(s), comma separated with mode specified
-              If only one mode is specified, then it will default to that mode
-              [mode1]=[annot_file1],[mode2]=[annot_file2],etc... OR
-                          First column of annot file designates mode for thast annot
-  -u          Only report a read to the first mode that it matches (def = all)
-  -n  [INT]   Only process the first n reads of the input fastq (def = all)
-  -c  [STR]   File for compressing base triplets in reads names.
-              It is strongly discouraged to use a different file for this.
-  -g  [STR]   Gzip command (def = gzip)
-  -z  [STR]   Zcat command (def = zcat)
-  -V          Verbose / debug mode (outputs to STDERR)
-```
+UniDex 2.0 is currently under development.
+
+The original Perl implementation remains available in the
+`legacy/` directory and through the existing Perl modules.
+
+The new C++ implementation is not yet ready for production
+demultiplexing.
+
+## Design objectives
+
+- Configuration-driven sequencing library architectures
+- Global, mode-specific, and run-specific JSON configurations
+- Backward compatibility with supported legacy mode definitions
+- FASTQ, BAM, and CRAM input and output
+- Illumina and Ultima sequencing support
+- Repository-maintained standard barcode index sets
+- Hamming and edit-distance barcode correction
+- Variable-length barcode support
+- Sequence-anchored adapter and barcode recognition
+- Configurable sequence extraction and trimming
+- Multithreaded processing and native compression
+- Sample annotation and flexible output partitioning
+- Detailed QC reports and visual run dashboards
+- Slack notifications and dashboard delivery
+
+## Build
+
+Create the development environment from `environment.yml`.
+
+Then run:
+
+    bash scripts/build.sh
+
+## Development module
+
+    module load unidex/cpp-dev
+
+## Current commands
+
+    unidex --help
+    unidex --version
+    unidex --build-info
+
+## Legacy versions
+
+    module load unidex/perl
+
+or:
+
+    module load unidex/perl-0.2
+
+## Development
+
+The C++ rewrite is maintained in the development/cpp-rewrite
+branch.

@@ -1,0 +1,36 @@
+# Compiled binaries and build artifacts
+/build/
+/bin/
+*.o
+*.a
+*.so
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+
+# Python artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Development artifacts
+*.log
+*.partial
+.cache/
+.vscode/
+.idea/
+
+# Local configuration overrides
+unidex.local.json
+
+# Sequencing data
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+*.bam
+*.cram
+*.sam
+*.bai
+*.crai

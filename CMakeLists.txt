@@ -1,0 +1,128 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(
+    unidex
+    VERSION 2.0.0
+    DESCRIPTION "High-performance universal sequencing demultiplexer"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# Dependencies
+find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(CLI11 CONFIG REQUIRED)
+
+pkg_check_modules(
+    HTSLIB REQUIRED IMPORTED_TARGET htslib
+)
+
+pkg_check_modules(
+    LIBDEFLATE REQUIRED IMPORTED_TARGET libdeflate
+)
+
+pkg_check_modules(
+    ZLIB REQUIRED IMPORTED_TARGET zlib
+)
+
+# Shared dependency definitions
+add_library(unidex_dependencies INTERFACE)
+
+target_link_libraries(
+    unidex_dependencies
+    INTERFACE
+        Threads::Threads
+        nlohmann_json::nlohmann_json
+        CLI11::CLI11
+        PkgConfig::HTSLIB
+        PkgConfig::LIBDEFLATE
+        PkgConfig::ZLIB
+)
+
+# Main executable
+add_executable(
+    unidex
+    src/main.cpp
+)
+
+target_include_directories(
+    unidex
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+)
+
+target_link_libraries(
+    unidex
+    PRIVATE
+        unidex_dependencies
+)
+
+target_compile_definitions(
+    unidex
+    PRIVATE
+        UNIDEX_VERSION="${PROJECT_VERSION}-dev"
+)
+
+target_compile_options(
+    unidex
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+)
+
+install(
+    TARGETS unidex
+    RUNTIME DESTINATION bin
+)
+
+# Testing
+include(CTest)
+
+if(BUILD_TESTING)
+
+    find_package(Catch2 3 CONFIG REQUIRED)
+
+    add_executable(
+        unidex_tests
+        tests/unit/test_dependencies.cpp
+    )
+
+    target_link_libraries(
+        unidex_tests
+        PRIVATE
+            unidex_dependencies
+            Catch2::Catch2WithMain
+    )
+
+    add_test(
+        NAME dependency_tests
+        COMMAND unidex_tests
+    )
+
+    add_test(
+        NAME cli_version
+        COMMAND unidex --version
+    )
+
+    add_test(
+        NAME cli_help
+        COMMAND unidex --help
+    )
+
+    add_test(
+        NAME cli_build_info
+        COMMAND unidex --build-info
+    )
+
+endif()
