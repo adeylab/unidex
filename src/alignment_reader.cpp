@@ -5,6 +5,8 @@
 
 #include <memory>
 #include <stdexcept>
+#include <sstream>
+#include <set>
 #include <string>
 
 namespace unidex {
@@ -153,6 +155,72 @@ AlignmentReader::AlignmentReader(
 
 
 AlignmentReader::~AlignmentReader() = default;
+
+
+std::vector<std::string>
+AlignmentReader::header_read_groups() const
+{
+    const char* header_text =
+        sam_hdr_str(impl_->header.get());
+
+    if (!header_text) {
+
+        throw std::runtime_error(
+            "Cannot access alignment header: "
+            + impl_->path.string()
+        );
+    }
+
+    std::istringstream lines(header_text);
+
+    std::string line;
+
+    std::vector<std::string> groups;
+
+    std::set<std::string> seen;
+
+    while (std::getline(lines, line)) {
+
+        if (!line.starts_with("@RG\t")) {
+            continue;
+        }
+
+        std::istringstream fields(line);
+
+        std::string field;
+
+        std::string id;
+
+        while (std::getline(fields, field, '\t')) {
+
+            if (field.starts_with("ID:")) {
+
+                id = field.substr(3);
+
+                break;
+            }
+        }
+
+        if (id.empty()) {
+
+            throw std::runtime_error(
+                "Read group header lacks an ID: "
+                + impl_->path.string()
+            );
+        }
+
+        if (!seen.insert(id).second) {
+
+            throw std::runtime_error(
+                "Repeated read group ID: " + id
+            );
+        }
+
+        groups.push_back(id);
+    }
+
+    return groups;
+}
 
 
 std::uint64_t

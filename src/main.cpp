@@ -6,6 +6,7 @@
 #include "unidex/read_architecture.hpp"
 #include "unidex/input_inspection.hpp"
 #include "unidex/input_discovery.hpp"
+#include "unidex/input_preflight.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -91,6 +92,11 @@ int main(int argc, char** argv)
     bool validate_config = false;
     bool show_architecture = false;
     bool discover_input = false;
+    bool preflight_input = false;
+
+    std::uint64_t preflight_records = 1000;
+    std::size_t preflight_workers = 4;
+    std::size_t preflight_max_groups = 0;
     bool include_index_sequences = false;
 
     std::string mode_info;
@@ -160,6 +166,36 @@ int main(int argc, char** argv)
     discovery_option->excludes(resolve_config_option);
     discovery_option->excludes(validate_config_option);
     discovery_option->excludes(architecture_option);
+
+    auto* preflight_option = app.add_flag(
+        "--preflight-input",
+        preflight_input,
+        "Inspect discovered sequencing input groups"
+    )->needs(run_config_option);
+
+    preflight_option->excludes(discovery_option);
+    preflight_option->excludes(show_config_option);
+    preflight_option->excludes(resolve_config_option);
+    preflight_option->excludes(validate_config_option);
+    preflight_option->excludes(architecture_option);
+
+    app.add_option(
+        "--preflight-records",
+        preflight_records,
+        "Maximum sampled bundles per input group"
+    )->check(CLI::PositiveNumber)->needs(preflight_option);
+
+    app.add_option(
+        "--preflight-workers",
+        preflight_workers,
+        "Concurrent physical input inspection workers"
+    )->check(CLI::PositiveNumber)->needs(preflight_option);
+
+    app.add_option(
+        "--preflight-max-groups",
+        preflight_max_groups,
+        "Maximum groups to inspect; zero means all"
+    )->needs(preflight_option);
 
     app.add_flag(
         "--include-index-sequences",
@@ -430,6 +466,7 @@ int main(int argc, char** argv)
                 && !validate_config
                 && !show_architecture
                 && !discover_input
+                && !preflight_input
             ) {
 
                 throw std::runtime_error(
@@ -454,7 +491,38 @@ int main(int argc, char** argv)
                     overrides
                 );
 
-            if (discover_input) {
+            if (preflight_input) {
+
+                const auto manifest =
+                    unidex::discover_input(merged);
+
+                unidex::InputPreflightOptions options;
+
+                options.records_per_group =
+                    preflight_records;
+
+                options.workers =
+                    preflight_workers;
+
+                options.max_groups =
+                    preflight_max_groups;
+
+                const auto report =
+                    unidex::preflight_input(
+                        merged,
+                        manifest,
+                        options
+                    );
+
+                std::cout
+                    << report.dump(4)
+                    << '\n';
+
+                return report.at("passed").get<bool>()
+                    ? EXIT_SUCCESS
+                    : EXIT_FAILURE;
+
+            } else if (discover_input) {
 
                 const auto manifest =
                     unidex::discover_input(merged);

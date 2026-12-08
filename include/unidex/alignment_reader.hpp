@@ -4,6 +4,8 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace unidex {
 
@@ -44,6 +46,8 @@ public:
     bool next(SequencingRecord& output);
 
     std::uint64_t records_read() const noexcept;
+
+    std::vector<std::string> header_read_groups() const;
 
 private:
 

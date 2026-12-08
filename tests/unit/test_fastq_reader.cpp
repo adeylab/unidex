@@ -3,6 +3,7 @@
 
 #include "unidex/fastq_reader.hpp"
 #include "unidex/sequencing_bundle.hpp"
+#include "unidex/manifest_reader.hpp"
 
 #include <zlib.h>
 
@@ -569,4 +570,138 @@ TEST_CASE(
     );
 
     REQUIRE_FALSE(reader.next(bundle));
+}
+
+
+TEST_CASE(
+    "Manifest reader advances through ordered input groups",
+    "[manifest][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto first = temp.write(
+        "first.fastq",
+        "@first1\nACGT\n+\nIIII\n"
+        "@first2\nTGCA\n+\nIIII\n"
+    );
+
+    const auto second = temp.write(
+        "second.fastq",
+        "@second1\nAAAA\n+\nIIII\n"
+    );
+
+    unidex::InputManifest manifest;
+
+    unidex::InputGroup a;
+
+    a.id = "L001_001";
+
+    a.files.push_back({
+        {"R1", first},
+        fs::file_size(first)
+    });
+
+    unidex::InputGroup b;
+
+    b.id = "L002_001";
+
+    b.files.push_back({
+        {"R1", second},
+        fs::file_size(second)
+    });
+
+    manifest.groups = {a, b};
+
+    unidex::ManifestReader reader(manifest);
+
+    unidex::ManifestBundle output;
+
+    REQUIRE(reader.next(output));
+
+    REQUIRE(output.global_ordinal == 1);
+
+    REQUIRE(output.group_ordinal == 1);
+
+    REQUIRE(output.input_group_id == "L001_001");
+
+    REQUIRE(output.bundle.identity == "first1");
+
+    REQUIRE(reader.next(output));
+
+    REQUIRE(output.global_ordinal == 2);
+
+    REQUIRE(output.group_ordinal == 2);
+
+    REQUIRE(reader.next(output));
+
+    REQUIRE(output.global_ordinal == 3);
+
+    REQUIRE(output.bundle.ordinal == 3);
+
+    REQUIRE(output.group_ordinal == 1);
+
+    REQUIRE(output.input_group_id == "L002_001");
+
+    REQUIRE(output.bundle.identity == "second1");
+
+    REQUIRE_FALSE(reader.next(output));
+
+    REQUIRE(reader.bundles_read() == 3);
+
+    REQUIRE(reader.completed_groups() == 2);
+}
+
+
+TEST_CASE(
+    "Manifest reader skips valid empty input groups",
+    "[manifest][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto empty = temp.write_gzip(
+        "empty.fastq.gz", ""
+    );
+
+    const auto valid = temp.write(
+        "valid.fastq",
+        "@read1\nACGT\n+\nIIII\n"
+    );
+
+    unidex::InputManifest manifest;
+
+    unidex::InputGroup a;
+
+    a.id = "empty";
+
+    a.files.push_back({
+        {"R1", empty},
+        fs::file_size(empty)
+    });
+
+    unidex::InputGroup b;
+
+    b.id = "valid";
+
+    b.files.push_back({
+        {"R1", valid},
+        fs::file_size(valid)
+    });
+
+    manifest.groups = {a, b};
+
+    unidex::ManifestReader reader(manifest);
+
+    unidex::ManifestBundle output;
+
+    REQUIRE(reader.next(output));
+
+    REQUIRE(output.input_group_id == "valid");
+
+    REQUIRE(output.global_ordinal == 1);
+
+    REQUIRE_FALSE(reader.next(output));
+
+    REQUIRE(reader.completed_groups() == 2);
 }

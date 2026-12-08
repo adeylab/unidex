@@ -64,6 +64,7 @@ add_library(
     src/fastq_reader.cpp
     src/sequencing_bundle.cpp
     src/input_discovery.cpp
+    src/input_preflight.cpp
 )
 
 target_include_directories(
@@ -168,3 +169,7 @@ if(BUILD_TESTING)
     )
 
 endif()
+
+# Bounded parallel input preflight.
+find_package(Threads REQUIRED)
+target_link_libraries(unidex_core PUBLIC Threads::Threads)

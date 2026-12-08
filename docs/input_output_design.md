@@ -84,3 +84,83 @@ Discovery does not create the output directory.
 The manifest reports execution_ready=false until further
 configuration and physical input checks are completed.
 
+
+## Physical input preflight
+
+The --preflight-input command discovers and samples
+physical sequencing input groups independently of
+barcode whitelist resolution.
+
+The default sample is 1,000 bundles per input group.
+
+The worker count controls concurrent group inspection.
+
+Alignment decoding uses one reader thread per worker
+during physical preflight.
+
+Results are retained in deterministic manifest order.
+
+Alignment preflight records declared header RG identities,
+observed record RG identities, quality availability,
+read lengths, alignment flags and empty inputs.
+
+Header and observed RG consistency are evaluated when
+required by the configured metadata extraction policy.
+
+Header consistency does not establish that a read group
+belongs to the intended biological experiment.
+
+FASTQ preflight checks synchronized read identities and
+record validity over the sampled prefix.
+
+Valid empty files are reported separately from decoding
+or synchronization failures.
+
+Preflight does not create output directories or modify
+sequencing inputs.
+
+Sampled physical input preflight does not establish
+whole-file integrity or execution readiness.
+
+The manifest reader iterates through ordered input groups,
+opening one group at a time and preserving both global
+and group-specific bundle ordinals.
+
+
+### Empirical Ultima input validation
+
+Physical preflight of wafer 451697 from CRO-1536
+identified 1,865 candidate CRAM files totaling 2.463 TB.
+
+Across 1,806,286 sampled records, all observed records
+contained RG metadata. No file contained multiple
+observed RG identities.
+
+One file, with RG identity TT, contained mapped
+alignment records, including supplementary records.
+
+All 1,000 sampled TT records were mapped.
+After excluding 235 supplementary records, the remaining
+765 eligible records were mapped primary records.
+
+All other files passed sampled alignment validation.
+
+The sciMET_ultima_UG100 mode excludes TT-TT CRAM files
+through a mode-specific, overridable discovery pattern.
+
+The strict requirement for eligible unaligned records
+is retained.
+
+Among the sampled records, 76 contained empty sequences
+and 76 lacked qualities, distributed across 72 files.
+
+Empty sequence records should be accounted for as failed
+reads during demultiplexing rather than terminating
+an otherwise valid run.
+
+Secondary and supplementary filtering precedes
+validation of eligible alignment records.
+
+Raw input statistics and eligible-record statistics
+are retained separately.
+

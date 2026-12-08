@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "unidex/alignment_reader.hpp"
+#include "unidex/input_preflight.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -197,4 +198,186 @@ TEST_CASE(
             options
         )
     );
+}
+
+
+TEST_CASE(
+    "Alignment header read groups are available",
+    "[alignment][input]"
+)
+{
+    AlignmentFixture temp;
+
+    unidex::AlignmentReader reader(temp.input);
+
+    const auto groups =
+        reader.header_read_groups();
+
+    REQUIRE(groups.size() == 1);
+
+    REQUIRE(groups.front() == "Z0018");
+
+    REQUIRE(reader.records_read() == 0);
+}
+
+
+TEST_CASE(
+    "Alignment preflight validates eligible records",
+    "[alignment][input][preflight]"
+)
+{
+    AlignmentFixture temp;
+
+    int mapped_flag = 2048;
+
+    bool include_supplementary = false;
+
+    bool expected_pass = true;
+
+    SECTION("Excluded mapped supplementary record") {
+
+        mapped_flag = 2048;
+    }
+
+    SECTION("Excluded mapped secondary record") {
+
+        mapped_flag = 256;
+    }
+
+    SECTION("Mapped primary record remains fatal") {
+
+        mapped_flag = 0;
+
+        expected_pass = false;
+    }
+
+    SECTION("Included mapped supplementary record is fatal") {
+
+        mapped_flag = 2048;
+
+        include_supplementary = true;
+
+        expected_pass = false;
+    }
+
+    {
+        std::ofstream output(temp.input);
+
+        output
+            << "@HD\tVN:1.6\tSO:unsorted\n"
+            << "@SQ\tSN:chr1\tLN:1000\n"
+            << "@RG\tID:Z0018\tSM:test\n"
+
+            << "unaligned\t4\t*\t0\t0\t*\t*\t0\t0\t"
+            << "ACGT\tIIII\tRG:Z:Z0018\n"
+
+            << "mapped\t"
+            << mapped_flag
+            << "\tchr1\t1\t60\t4M\t*\t0\t0\t"
+            << "ACGT\tIIII\tRG:Z:Z0018\n";
+    }
+
+    unidex::MergedRun run;
+
+    run.name = "alignment_policy_test";
+
+    run.installation_root = temp.root;
+
+    unidex::MergedMode mode;
+
+    mode.name = "test";
+
+    mode.configuration = {
+
+        {"input", {
+
+            {"layout", "single_end"},
+
+            {"alignment", {
+
+                {"require_unaligned", true},
+
+                {"include_secondary", false},
+
+                {"include_supplementary",
+                    include_supplementary}
+            }}
+        }}
+    };
+
+    run.modes.push_back(mode);
+
+    unidex::InputManifest manifest;
+
+    manifest.run = run.name;
+
+    manifest.format = "sam";
+
+    unidex::InputGroup group;
+
+    group.id = "test_alignment";
+
+    group.files.push_back({
+
+        {
+            "R1",
+            temp.input,
+            unidex::InputRecordFormat::Alignment
+        },
+
+        fs::file_size(temp.input)
+    });
+
+    manifest.groups.push_back(group);
+
+    unidex::InputPreflightOptions options;
+
+    options.records_per_group = 10;
+
+    options.workers = 1;
+
+    const auto report =
+        unidex::preflight_input(
+            run,
+            manifest,
+            options
+        );
+
+    INFO(report.dump(2));
+
+    REQUIRE(
+        report["passed"].get<bool>()
+        == expected_pass
+    );
+
+    const auto& result = report["groups"][0];
+
+    // Raw statistics always retain both records.
+
+    REQUIRE(
+        result["streams"]["R1"]["records"] == 2
+    );
+
+    REQUIRE(
+        result["streams"]["R1"]["mapped_records"] == 1
+    );
+
+    if (expected_pass) {
+
+        REQUIRE(
+            result["alignment_filtered_records"] == 1
+        );
+
+        REQUIRE(
+            result["eligible_streams"]["R1"]
+                ["mapped_records"] == 0
+        );
+
+    } else {
+
+        REQUIRE(
+            result["eligible_streams"]["R1"]
+                ["mapped_records"] == 1
+        );
+    }
 }
