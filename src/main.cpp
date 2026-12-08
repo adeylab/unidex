@@ -4,6 +4,7 @@
 #include "unidex/resolved_configuration.hpp"
 #include "unidex/configuration_validation.hpp"
 #include "unidex/read_architecture.hpp"
+#include "unidex/input_inspection.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -171,7 +172,39 @@ int main(int argc, char** argv)
         "Override total thread budget"
     )->check(CLI::PositiveNumber)->needs(run_config_option);
 
+    std::string inspect_alignment_path;
+    std::string inspect_reference;
+
+    std::uint64_t inspect_records = 10000;
+
+    int inspect_threads = 1;
+
+    auto* inspect_option = app.add_option(
+        "--inspect-alignment",
+        inspect_alignment_path,
+        "Inspect records from a BAM or CRAM input"
+    );
+
+    app.add_option(
+        "--inspect-records",
+        inspect_records,
+        "Maximum records to inspect"
+    )->check(CLI::PositiveNumber)->needs(inspect_option);
+
+    app.add_option(
+        "--inspect-threads",
+        inspect_threads,
+        "Alignment inspection reader threads"
+    )->check(CLI::PositiveNumber)->needs(inspect_option);
+
+    app.add_option(
+        "--inspect-reference",
+        inspect_reference,
+        "Optional reference for CRAM decoding"
+    )->needs(inspect_option);
+
     std::vector<CLI::Option*> actions = {
+        inspect_option,
         list_option,
         info_option,
         list_modes_option,
@@ -188,6 +221,42 @@ int main(int argc, char** argv)
     }
 
     CLI11_PARSE(app, argc, argv);
+
+    if (!inspect_alignment_path.empty()) {
+
+        try {
+
+            unidex::AlignmentReaderOptions options;
+
+            options.reference =
+                inspect_reference;
+
+            options.threads =
+                inspect_threads;
+
+            const auto result =
+                unidex::inspect_alignment(
+                    inspect_alignment_path,
+                    inspect_records,
+                    options
+                );
+
+            std::cout
+                << result.dump(4)
+                << '\n';
+
+            return EXIT_SUCCESS;
+
+        } catch (const std::exception& error) {
+
+            std::cerr
+                << "ERROR: "
+                << error.what()
+                << '\n';
+
+            return EXIT_FAILURE;
+        }
+    }
 
     if (
         list_modes

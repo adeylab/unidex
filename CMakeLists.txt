@@ -58,6 +58,8 @@ add_library(
     src/resolved_configuration.cpp
     src/configuration_validation.cpp
     src/read_architecture.cpp
+    src/alignment_reader.cpp
+    src/input_inspection.cpp
 )
 
 target_include_directories(
@@ -130,6 +132,7 @@ if(BUILD_TESTING)
         tests/unit/test_index_registry.cpp
         tests/unit/test_configuration.cpp
         tests/unit/test_resolved_configuration.cpp
+        tests/unit/test_alignment_reader.cpp
     )
 
     target_link_libraries(
