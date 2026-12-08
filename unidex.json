@@ -3,8 +3,8 @@
     "schema_version": 1,
     "paths": {
         "_comment": "Relative installation paths are resolved against UNIDEX_ROOT.",
-        "input": "/home/groups/ravnica/fastq",
-        "output": "/home/groups/ravnica/demultiplex",
+        "input": "/home/groups/ravnica/fastq/",
+        "output": "/home/groups/ravnica/demultiplex/",
         "modes": "modes",
         "indexes": "indexes",
         "reporting": "reporting",

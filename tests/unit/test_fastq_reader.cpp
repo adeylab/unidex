@@ -1,0 +1,572 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+
+#include "unidex/fastq_reader.hpp"
+#include "unidex/sequencing_bundle.hpp"
+
+#include <zlib.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+
+class FastqFixture {
+
+public:
+
+    FastqFixture()
+    {
+        std::string pattern =
+            (fs::temp_directory_path()
+                / "unidex-fastq-XXXXXX").string();
+
+        char* directory =
+            ::mkdtemp(pattern.data());
+
+        if (!directory) {
+            throw std::runtime_error(
+                "Cannot create temporary directory"
+            );
+        }
+
+        root = directory;
+    }
+
+    ~FastqFixture()
+    {
+        std::error_code error;
+
+        fs::remove_all(root, error);
+    }
+
+    fs::path write(
+        const std::string& filename,
+        const std::string& contents
+    )
+    {
+        const auto path = root / filename;
+
+        std::ofstream output(
+            path,
+            std::ios::binary
+        );
+
+        output << contents;
+
+        if (!output) {
+            throw std::runtime_error(
+                "Cannot write synthetic FASTQ"
+            );
+        }
+
+        return path;
+    }
+
+    fs::path write_gzip(
+        const std::string& filename,
+        const std::string& contents
+    )
+    {
+        const auto path =
+            root / filename;
+
+        auto file =
+            gzopen(path.c_str(), "wb");
+
+        if (!file) {
+            throw std::runtime_error(
+                "Cannot create gzip fixture"
+            );
+        }
+
+        const auto written = gzwrite(
+            file,
+            contents.data(),
+            static_cast<unsigned int>(
+                contents.size()
+            )
+        );
+
+        const auto status =
+            gzclose(file);
+
+        if (
+            written != static_cast<int>(
+                contents.size()
+            )
+            || status != Z_OK
+        ) {
+
+            throw std::runtime_error(
+                "Cannot write gzip fixture"
+            );
+        }
+
+        return path;
+    }
+
+    fs::path root;
+};
+
+
+const std::string FASTQ_R1 =
+    "@cluster1 1:N:0:ACGT\n"
+    "acgtn\n"
+    "+\n"
+    "IIIII\n"
+    "@cluster2 1:N:0:TGCA\n"
+    "TGCA\n"
+    "+\n"
+    "!+5?\n";
+
+
+const std::string FASTQ_R2 =
+    "@cluster1 2:N:0:ACGT\n"
+    "AAAA\n"
+    "+\n"
+    "IIII\n"
+    "@cluster2 2:N:0:TGCA\n"
+    "CCCC\n"
+    "+\n"
+    "IIII\n";
+
+
+const std::string FASTQ_I1 =
+    "@cluster1 3:N:0:ACGT\n"
+    "GAACCGCG\n"
+    "+\n"
+    "IIIIIIII\n"
+    "@cluster2 3:N:0:TGCA\n"
+    "AGGTTATA\n"
+    "+\n"
+    "IIIIIIII\n";
+
+}  // anonymous namespace
+
+
+TEST_CASE(
+    "FASTQ decoding supports plain and gzip input",
+    "[fastq][input]"
+)
+{
+    FastqFixture temp;
+
+    fs::path input;
+
+    SECTION("Plain FASTQ") {
+
+        input = temp.write(
+            "test.fastq",
+            FASTQ_R1
+        );
+    }
+
+    SECTION("Gzip FASTQ") {
+
+        input = temp.write_gzip(
+            "test.fastq.gz",
+            FASTQ_R1
+        );
+    }
+
+    unidex::FastqReader reader(input);
+
+    unidex::SequencingRecord record;
+
+    REQUIRE(reader.next(record));
+
+    REQUIRE(record.ordinal == 1);
+
+    REQUIRE(record.name == "cluster1");
+
+    REQUIRE(record.header_comment == "1:N:0:ACGT");
+
+    REQUIRE(record.sequence == "ACGTN");
+
+    REQUIRE(record.qualities.has_value());
+
+    REQUIRE(record.qualities->at(0) == 40);
+
+    REQUIRE(reader.next(record));
+
+    REQUIRE(record.ordinal == 2);
+
+    REQUIRE(record.name == "cluster2");
+
+    REQUIRE(record.sequence == "TGCA");
+
+    REQUIRE(record.qualities->at(0) == 0);
+    REQUIRE(record.qualities->at(1) == 10);
+    REQUIRE(record.qualities->at(2) == 20);
+    REQUIRE(record.qualities->at(3) == 30);
+
+    REQUIRE_FALSE(reader.next(record));
+
+    REQUIRE(reader.records_read() == 2);
+}
+
+
+TEST_CASE(
+    "FASTQ supports CRLF and missing final newline",
+    "[fastq][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto path = temp.write(
+        "test.fastq",
+        "@read1\r\nACGT\r\n+read1\r\nIIII"
+    );
+
+    unidex::FastqReader reader(path);
+
+    unidex::SequencingRecord record;
+
+    REQUIRE(reader.next(record));
+
+    REQUIRE(record.sequence == "ACGT");
+
+    REQUIRE(record.qualities->size() == 4);
+
+    REQUIRE_FALSE(reader.next(record));
+}
+
+
+TEST_CASE(
+    "Malformed FASTQ records are rejected",
+    "[fastq][input]"
+)
+{
+    FastqFixture temp;
+
+    std::string contents;
+
+    SECTION("Missing header marker") {
+
+        contents =
+            "read1\nACGT\n+\nIIII\n";
+    }
+
+    SECTION("Truncated record") {
+
+        contents =
+            "@read1\nACGT\n+\n";
+    }
+
+    SECTION("Different sequence and quality lengths") {
+
+        contents =
+            "@read1\nACGT\n+\nIII\n";
+    }
+
+    SECTION("Invalid separator") {
+
+        contents =
+            "@read1\nACGT\n-\nIIII\n";
+    }
+
+    SECTION("Invalid nucleotide") {
+
+        contents =
+            "@read1\nACGX\n+\nIIII\n";
+    }
+
+    SECTION("Invalid quality character") {
+
+        contents =
+            "@read1\nACGT\n+\n III\n";
+    }
+
+    SECTION("Mismatched separator identifier") {
+
+        contents =
+            "@read1\nACGT\n+read2\nIIII\n";
+    }
+
+    unidex::FastqReader reader(
+        temp.write("invalid.fastq", contents)
+    );
+
+    unidex::SequencingRecord record;
+
+    REQUIRE_THROWS(reader.next(record));
+}
+
+
+TEST_CASE(
+    "FASTQ reader detects truncated gzip streams",
+    "[fastq][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto path =
+        temp.write_gzip(
+            "truncated.fastq.gz",
+            FASTQ_R1
+        );
+
+    fs::resize_file(
+        path,
+        fs::file_size(path) - 8
+    );
+
+    unidex::FastqReader reader(path);
+
+    unidex::SequencingRecord record;
+
+    REQUIRE_THROWS(
+        [&]() {
+            while (reader.next(record)) {}
+        }()
+    );
+}
+
+
+TEST_CASE(
+    "FASTQ read identity normalization",
+    "[fastq][bundle]"
+)
+{
+    REQUIRE(
+        unidex::normalize_read_identity("read1/1")
+        == "read1"
+    );
+
+    REQUIRE(
+        unidex::normalize_read_identity("read1/2")
+        == "read1"
+    );
+
+    REQUIRE(
+        unidex::normalize_read_identity("read1")
+        == "read1"
+    );
+
+    REQUIRE(
+        unidex::normalize_read_identity("read1/3")
+        == "read1/3"
+    );
+}
+
+
+TEST_CASE(
+    "FASTQ streams synchronize into logical bundles",
+    "[bundle][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto r1 =
+        temp.write_gzip(
+            "R1.fastq.gz",
+            FASTQ_R1
+        );
+
+    const auto r2 =
+        temp.write_gzip(
+            "R2.fastq.gz",
+            FASTQ_R2
+        );
+
+    const auto i1 =
+        temp.write_gzip(
+            "I1.fastq.gz",
+            FASTQ_I1
+        );
+
+    unidex::BundleReader reader({
+        {"R1", r1},
+        {"I1", i1},
+        {"R2", r2}
+    });
+
+    unidex::SequencingBundle bundle;
+
+    REQUIRE(reader.next(bundle));
+
+    REQUIRE(bundle.ordinal == 1);
+
+    REQUIRE(bundle.identity == "cluster1");
+
+    REQUIRE(bundle.streams.size() == 3);
+
+    REQUIRE(
+        bundle.streams.at("R1").sequence
+        == "ACGTN"
+    );
+
+    REQUIRE(
+        bundle.streams.at("I1").sequence
+        == "GAACCGCG"
+    );
+
+    REQUIRE(
+        bundle.streams.at("R2").sequence
+        == "AAAA"
+    );
+
+    REQUIRE(reader.next(bundle));
+
+    REQUIRE(bundle.identity == "cluster2");
+
+    REQUIRE(bundle.ordinal == 2);
+
+    REQUIRE_FALSE(reader.next(bundle));
+
+    REQUIRE(reader.bundles_read() == 2);
+}
+
+
+TEST_CASE(
+    "Different mate suffixes remain synchronized",
+    "[bundle][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto r1 = temp.write(
+        "R1.fastq",
+        "@read1/1\nACGT\n+\nIIII\n"
+    );
+
+    const auto r2 = temp.write(
+        "R2.fastq",
+        "@read1/2\nTGCA\n+\nIIII\n"
+    );
+
+    unidex::BundleReader reader({
+        {"R1", r1},
+        {"R2", r2}
+    });
+
+    unidex::SequencingBundle bundle;
+
+    REQUIRE(reader.next(bundle));
+
+    REQUIRE(bundle.identity == "read1");
+
+    REQUIRE(
+        bundle.streams.at("R1").name
+        == "read1/1"
+    );
+
+    REQUIRE(
+        bundle.streams.at("R2").name
+        == "read1/2"
+    );
+}
+
+
+TEST_CASE(
+    "Out-of-order reads are rejected",
+    "[bundle][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto r1 = temp.write(
+        "R1.fastq",
+        FASTQ_R1
+    );
+
+    const auto r2 = temp.write(
+        "R2.fastq",
+        "@cluster2\nAAAA\n+\nIIII\n"
+    );
+
+    unidex::BundleReader reader({
+        {"R1", r1},
+        {"R2", r2}
+    });
+
+    unidex::SequencingBundle bundle;
+
+    REQUIRE_THROWS_WITH(
+        reader.next(bundle),
+        "Read synchronization failure at bundle 1: "
+        "R1=cluster1, R2=cluster2"
+    );
+}
+
+
+TEST_CASE(
+    "Premature stream termination is rejected",
+    "[bundle][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto r1 = temp.write(
+        "R1.fastq",
+        FASTQ_R1
+    );
+
+    const auto r2 = temp.write(
+        "R2.fastq",
+        "@cluster1\nAAAA\n+\nIIII\n"
+    );
+
+    unidex::BundleReader reader({
+        {"R1", r1},
+        {"R2", r2}
+    });
+
+    unidex::SequencingBundle bundle;
+
+    REQUIRE(reader.next(bundle));
+
+    REQUIRE_THROWS(reader.next(bundle));
+}
+
+
+TEST_CASE(
+    "Alignment input uses the same bundle interface",
+    "[bundle][input]"
+)
+{
+    FastqFixture temp;
+
+    const auto sam = temp.write(
+        "test.sam",
+        "@HD\tVN:1.6\tSO:unsorted\n"
+        "@RG\tID:Z0018\tSM:test\n"
+        "read1\t4\t*\t0\t0\t*\t*\t0\t0\t"
+        "ACGT\tIIII\tRG:Z:Z0018\n"
+    );
+
+    unidex::BundleReader reader({
+        {
+            "R1",
+            sam,
+            unidex::InputRecordFormat::Alignment
+        }
+    });
+
+    unidex::SequencingBundle bundle;
+
+    REQUIRE(reader.next(bundle));
+
+    REQUIRE(bundle.identity == "read1");
+
+    REQUIRE(bundle.streams.size() == 1);
+
+    REQUIRE(
+        bundle.streams.at("R1").sequence
+        == "ACGT"
+    );
+
+    REQUIRE(
+        bundle.streams.at("R1").read_group.value()
+        == "Z0018"
+    );
+
+    REQUIRE_FALSE(reader.next(bundle));
+}

@@ -13,6 +13,9 @@ struct SequencingRecord {
 
     std::string name;
 
+    // Additional FASTQ header content after the read ID.
+    std::string header_comment;
+
     std::string sequence;
 
     // Numeric Phred scores.

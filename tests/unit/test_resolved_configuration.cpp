@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 
 #include "unidex/resolved_configuration.hpp"
+#include "unidex/run_paths.hpp"
 #include "unidex/configuration_validation.hpp"
 #include "unidex/read_architecture.hpp"
 
@@ -61,7 +62,9 @@ public:
             "schema_version": 1,
             "paths": {
                 "modes": "modes",
-                "indexes": "indexes"
+                "indexes": "indexes",
+                "input": "fastq",
+                "output": "demultiplex"
             },
             "barcode_defaults": {
                 "matching": {
@@ -1358,4 +1361,209 @@ TEST_CASE(
     INFO(report.summary().dump(2));
 
     REQUIRE(found);
+}
+
+
+TEST_CASE(
+    "Run directories default to the run name",
+    "[paths]"
+)
+{
+    const auto cfg = Json::parse(R"JSON(
+    {
+        "paths": {
+            "input": "/data/fastq",
+            "output": "/data/demultiplex"
+        }
+    }
+    )JSON");
+
+    const auto paths =
+        unidex::resolve_run_paths(
+            cfg,
+            "261208_ABC1234",
+            "/installation"
+        );
+
+    REQUIRE(
+        paths.input_directory
+        == "/data/fastq/261208_ABC1234"
+    );
+
+    REQUIRE(
+        paths.output_directory
+        == "/data/demultiplex/261208_ABC1234"
+    );
+}
+
+
+TEST_CASE(
+    "Input run name can differ from output run name",
+    "[paths]"
+)
+{
+    const auto cfg = Json::parse(R"JSON(
+    {
+        "paths": {
+            "input": "/data/fastq",
+            "output": "/data/demultiplex"
+        },
+        "input": {
+            "run_name": "original_run"
+        }
+    }
+    )JSON");
+
+    const auto paths =
+        unidex::resolve_run_paths(
+            cfg,
+            "reprocessed_run",
+            "/installation"
+        );
+
+    REQUIRE(
+        paths.input_directory
+        == "/data/fastq/original_run"
+    );
+
+    REQUIRE(
+        paths.output_directory
+        == "/data/demultiplex/reprocessed_run"
+    );
+}
+
+
+TEST_CASE(
+    "Explicit run directories override defaults",
+    "[paths]"
+)
+{
+    auto cfg = Json::parse(R"JSON(
+    {
+        "paths": {
+            "input": "/data/fastq",
+            "output": "/data/demultiplex"
+        }
+    }
+    )JSON");
+
+    SECTION("Relative directories") {
+
+        cfg["input"]["directory"] =
+            "Globus/project/run1";
+
+        cfg["output"]["directory"] =
+            "benchmarks/run1";
+
+        const auto paths =
+            unidex::resolve_run_paths(
+                cfg, "run1", "/installation"
+            );
+
+        REQUIRE(
+            paths.input_directory
+            == "/data/fastq/Globus/project/run1"
+        );
+
+        REQUIRE(
+            paths.output_directory
+            == "/data/demultiplex/benchmarks/run1"
+        );
+    }
+
+    SECTION("Absolute directories") {
+
+        cfg["input"]["directory"] =
+            "/scratch/input";
+
+        cfg["output"]["directory"] =
+            "/scratch/output";
+
+        const auto paths =
+            unidex::resolve_run_paths(
+                cfg, "run1", "/installation"
+            );
+
+        REQUIRE(
+            paths.input_directory
+            == "/scratch/input"
+        );
+
+        REQUIRE(
+            paths.output_directory
+            == "/scratch/output"
+        );
+    }
+}
+
+
+TEST_CASE(
+    "Conflicting input directory settings are rejected",
+    "[paths]"
+)
+{
+    const auto cfg = Json::parse(R"JSON(
+    {
+        "paths": {
+            "input": "/data/fastq",
+            "output": "/data/demultiplex"
+        },
+        "input": {
+            "run_name": "run1",
+            "directory": "another_run"
+        }
+    }
+    )JSON");
+
+    REQUIRE_THROWS(
+        unidex::resolve_run_paths(
+            cfg, "run1", "/installation"
+        )
+    );
+}
+
+
+TEST_CASE(
+    "Input and output cannot be the same directory",
+    "[paths]"
+)
+{
+    const auto cfg = Json::parse(R"JSON(
+    {
+        "paths": {
+            "input": "/data",
+            "output": "/data"
+        }
+    }
+    )JSON");
+
+    REQUIRE_THROWS(
+        unidex::resolve_run_paths(
+            cfg, "run1", "/installation"
+        )
+    );
+}
+
+
+TEST_CASE(
+    "Resolved configuration contains absolute run paths",
+    "[paths][resolution]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = temp.resolve();
+
+    const auto& cfg =
+        run.modes[0].configuration;
+
+    REQUIRE(
+        cfg["input"]["directory"]
+        == (temp.root / "fastq/test_run").string()
+    );
+
+    REQUIRE(
+        cfg["output"]["directory"]
+        == (temp.root / "demultiplex/test_run").string()
+    );
 }

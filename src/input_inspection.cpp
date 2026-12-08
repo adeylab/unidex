@@ -200,3 +200,190 @@ nlohmann::json inspect_alignment(
 }
 
 }  // namespace unidex
+
+
+namespace unidex {
+
+nlohmann::json inspect_fastq_streams(
+    const std::vector<InputStreamSpec>& streams,
+    std::uint64_t record_limit
+)
+{
+    using Clock =
+        std::chrono::steady_clock;
+
+    const auto start =
+        Clock::now();
+
+    BundleReader reader(streams);
+
+    SequencingBundle bundle;
+
+    struct Statistics {
+
+        std::uint64_t records = 0;
+
+        std::uint64_t bases = 0;
+
+        std::uint64_t quality_sum = 0;
+
+        std::uint64_t quality_bases = 0;
+
+        std::uint64_t missing_quality = 0;
+
+        std::map<
+            std::string,
+            std::uint64_t
+        > lengths;
+    };
+
+    std::map<
+        std::string,
+        Statistics
+    > statistics;
+
+    for (const auto& stream : streams) {
+
+        statistics.try_emplace(
+            stream.name
+        );
+    }
+
+    bool reached_eof = false;
+
+    std::uint64_t bundles = 0;
+
+    while (bundles < record_limit) {
+
+        if (!reader.next(bundle)) {
+
+            reached_eof = true;
+
+            break;
+        }
+
+        ++bundles;
+
+        for (
+            const auto& [name, record]
+            : bundle.streams
+        ) {
+
+            auto& stats =
+                statistics.at(name);
+
+            ++stats.records;
+
+            stats.bases +=
+                record.sequence.size();
+
+            ++stats.lengths[
+                std::to_string(
+                    record.sequence.size()
+                )
+            ];
+
+            if (record.qualities) {
+
+                stats.quality_bases +=
+                    record.qualities->size();
+
+                for (
+                    const auto quality
+                    : *record.qualities
+                ) {
+
+                    stats.quality_sum += quality;
+                }
+
+            } else {
+
+                ++stats.missing_quality;
+            }
+        }
+    }
+
+    const double elapsed =
+        std::chrono::duration<double>(
+            Clock::now() - start
+        ).count();
+
+    nlohmann::json details =
+        nlohmann::json::object();
+
+    for (const auto& stream : streams) {
+
+        const auto& stats =
+            statistics.at(stream.name);
+
+        nlohmann::json mean_length =
+            nullptr;
+
+        nlohmann::json mean_quality =
+            nullptr;
+
+        if (stats.records > 0) {
+
+            mean_length =
+                static_cast<double>(stats.bases)
+                / stats.records;
+        }
+
+        if (stats.quality_bases > 0) {
+
+            mean_quality =
+                static_cast<double>(
+                    stats.quality_sum
+                )
+                / stats.quality_bases;
+        }
+
+        details[stream.name] = {
+
+            {"input", stream.path.string()},
+
+            {"records", stats.records},
+
+            {"total_bases", stats.bases},
+
+            {"mean_read_length", mean_length},
+
+            {"mean_base_quality", mean_quality},
+
+            {"missing_quality_records",
+                stats.missing_quality},
+
+            {"read_length_counts",
+                stats.lengths}
+        };
+    }
+
+    return {
+
+        {"requested_bundles", record_limit},
+
+        {"bundles", bundles},
+
+        {"physical_records",
+            bundles * streams.size()},
+
+        {"stream_count", streams.size()},
+
+        {"read_name_validation", true},
+
+        {"inspected_prefix_synchronized", true},
+
+        {"reached_eof", reached_eof},
+
+        {"streams", details},
+
+        {"elapsed_seconds", elapsed},
+
+        {"bundles_per_second",
+            elapsed > 0
+                ? bundles / elapsed
+                : 0.0}
+    };
+}
+
+}  // namespace unidex

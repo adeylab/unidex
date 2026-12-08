@@ -56,10 +56,13 @@ add_library(
     src/index_registry.cpp
     src/configuration.cpp
     src/resolved_configuration.cpp
+    src/run_paths.cpp
     src/configuration_validation.cpp
     src/read_architecture.cpp
     src/alignment_reader.cpp
     src/input_inspection.cpp
+    src/fastq_reader.cpp
+    src/sequencing_bundle.cpp
 )
 
 target_include_directories(
@@ -133,6 +136,7 @@ if(BUILD_TESTING)
         tests/unit/test_configuration.cpp
         tests/unit/test_resolved_configuration.cpp
         tests/unit/test_alignment_reader.cpp
+        tests/unit/test_fastq_reader.cpp
     )
 
     target_link_libraries(

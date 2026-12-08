@@ -234,6 +234,7 @@ define("input_streams", obj({
 }))
 
 define("input", obj({
+    "run_name": S,
     "platform": enum("auto", "illumina", "ultima", "generic"),
     "format": enum("auto", "fastq", "bam", "cram"),
     "layout": enum("single_end", "paired_end"),

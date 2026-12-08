@@ -202,6 +202,8 @@ bool AlignmentReader::next(
     output.name =
         bam_get_qname(record);
 
+    output.header_comment.clear();
+
     output.alignment_flags =
         record->core.flag;
 

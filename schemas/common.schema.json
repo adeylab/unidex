@@ -352,6 +352,10 @@
         "input": {
             "type": "object",
             "properties": {
+                "run_name": {
+                    "type": "string",
+                    "minLength": 1
+                },
                 "platform": {
                     "enum": [
                         "auto",

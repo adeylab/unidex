@@ -203,7 +203,25 @@ int main(int argc, char** argv)
         "Optional reference for CRAM decoding"
     )->needs(inspect_option);
 
+    std::vector<std::string> inspect_fastq_specs;
+
+    std::uint64_t fastq_record_limit = 10000;
+
+    auto* inspect_fastq_option = app.add_option(
+        "--inspect-fastq",
+        inspect_fastq_specs,
+        "Inspect synchronized FASTQ streams: R1=FILE I1=FILE ..."
+    )->expected(1, -1);
+
+    app.add_option(
+        "--fastq-records",
+        fastq_record_limit,
+        "Maximum FASTQ bundles to inspect"
+    )->check(CLI::PositiveNumber)
+     ->needs(inspect_fastq_option);
+
     std::vector<CLI::Option*> actions = {
+        inspect_fastq_option,
         inspect_option,
         list_option,
         info_option,
@@ -221,6 +239,66 @@ int main(int argc, char** argv)
     }
 
     CLI11_PARSE(app, argc, argv);
+
+    if (!inspect_fastq_specs.empty()) {
+
+        try {
+
+            std::vector<
+                unidex::InputStreamSpec
+            > streams;
+
+            for (
+                const auto& spec
+                : inspect_fastq_specs
+            ) {
+
+                const auto split =
+                    spec.find('=');
+
+                if (
+                    split == std::string::npos
+                    || split == 0
+                    || split + 1 == spec.size()
+                ) {
+
+                    throw std::runtime_error(
+                        "Expected STREAM=FILE: " + spec
+                    );
+                }
+
+                streams.push_back({
+
+                    spec.substr(0, split),
+
+                    spec.substr(split + 1),
+
+                    unidex::InputRecordFormat::Fastq
+                });
+            }
+
+            const auto result =
+                unidex::inspect_fastq_streams(
+                    streams,
+                    fastq_record_limit
+                );
+
+            std::cout
+                << result.dump(4)
+                << '\n';
+
+            return EXIT_SUCCESS;
+
+        } catch (const std::exception& error) {
+
+            std::cerr
+                << "ERROR: "
+                << error.what()
+                << '\n';
+
+            return EXIT_FAILURE;
+        }
+    }
 
     if (!inspect_alignment_path.empty()) {
 

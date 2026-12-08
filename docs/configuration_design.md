@@ -541,3 +541,36 @@ Barcode lengths may be inferred from resolved whitelists
 or complete inline sequence definitions. Do not infer
 barcode lengths from index filenames.
 
+
+### sciMETv3 Illumina mode
+
+The sciMETv3_Illumina mode is a primary development
+and empirical regression testing mode.
+
+The legacy architecture is:
+
+    R1: genomic insert
+    I1: 10 bp PCR index
+    I2: 10 bp PCR index
+    R2: 8 bp Tn5 index, 20 bp discard, genomic insert
+
+The proposed modern architecture recognizes the Tn5
+barcode and mosaic end jointly, followed by an additional
+one-base trim of the recovered R2 insert.
+
+The exact mosaic end and index orientations must be
+confirmed using the actual sequencing data.
+
+Index sets are selected independently of the mode,
+allowing different PCR and Tn5 plates to be used in
+different experiments.
+
+Edit distance is the provisional preferred matching
+metric for Illumina barcode recognition.
+
+Exact-match fast paths should be used regardless of the
+configured approximate matching metric.
+
+Benchmark Hamming and edit-distance correction for
+accuracy, ambiguity, assignment rates and throughput.
+

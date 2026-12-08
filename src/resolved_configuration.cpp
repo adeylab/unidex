@@ -1,4 +1,5 @@
 #include "unidex/resolved_configuration.hpp"
+#include "unidex/run_paths.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -648,6 +649,24 @@ ResolvedRun resolve_configuration(
             materialize_defaults(
                 input_mode.configuration
             );
+
+        const auto run_paths =
+            resolve_run_paths(
+                mode.configuration,
+                merged.name,
+                merged.installation_root
+            );
+
+        mode.configuration["input"]["directory"] =
+            run_paths.input_directory.string();
+
+        mode.configuration["output"]["directory"] =
+            run_paths.output_directory.string();
+
+        // The input run name has now been materialized
+        // into the absolute input directory.
+
+        mode.configuration["input"].erase("run_name");
 
         const auto registry_settings =
             object_or_empty(
