@@ -2,7 +2,7 @@
     "_comment": "Ultima sciMET mode based on the CRO-1536 production workflow. Exact algorithmic equivalence will be evaluated during benchmarking.",
 
     "schema_version": 1,
-    "name": "scMET_ultima",
+    "name": "sciMET_ultima_UG100",
     "description": "Single-read sciMET demultiplexing from PCR-assigned Ultima CRAM files.",
 
     "input": {

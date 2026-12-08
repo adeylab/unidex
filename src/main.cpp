@@ -1,5 +1,6 @@
 #include <CLI/CLI.hpp>
 #include "unidex/index_registry.hpp"
+#include "unidex/configuration.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -79,7 +80,191 @@ int main(int argc, char** argv)
 
     list_option->excludes(info_option);
 
+    bool list_modes = false;
+    bool show_config = false;
+
+    std::string mode_info;
+    std::string run_config;
+    std::string global_config;
+    std::string modes_directory;
+
+    int thread_override = 0;
+
+    auto* list_modes_option = app.add_flag(
+        "--list-modes",
+        list_modes,
+        "List available JSON assay modes"
+    );
+
+    auto* mode_info_option = app.add_option(
+        "--mode-info",
+        mode_info,
+        "Display an assay mode definition"
+    );
+
+    auto* run_config_option = app.add_option(
+        "--run-config",
+        run_config,
+        "Run configuration JSON"
+    );
+
+    app.add_flag(
+        "--show-config",
+        show_config,
+        "Display merged configuration without executing"
+    )->needs(run_config_option);
+
+    app.add_option(
+        "--global-config",
+        global_config,
+        "Override the global configuration file"
+    );
+
+    app.add_option(
+        "--modes-dir",
+        modes_directory,
+        "Override the JSON mode directory"
+    );
+
+    app.add_option(
+        "--threads",
+        thread_override,
+        "Override total thread budget"
+    )->check(CLI::PositiveNumber)->needs(run_config_option);
+
+    std::vector<CLI::Option*> actions = {
+        list_option,
+        info_option,
+        list_modes_option,
+        mode_info_option,
+        run_config_option
+    };
+
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+
+        for (std::size_t j = i + 1; j < actions.size(); ++j) {
+
+            actions[i]->excludes(actions[j]);
+        }
+    }
+
     CLI11_PARSE(app, argc, argv);
+
+    if (
+        list_modes
+        || !mode_info.empty()
+        || !run_config.empty()
+    ) {
+
+        try {
+
+            namespace fs = std::filesystem;
+
+            const char* root =
+                std::getenv("UNIDEX_ROOT");
+
+            unidex::ConfigurationPaths paths;
+
+            paths.installation_root =
+                root && *root
+                ? fs::path(root)
+                : fs::canonical("/proc/self/exe")
+                    .parent_path()
+                    .parent_path();
+
+            paths.global_config = global_config;
+
+            paths.modes_directory = modes_directory;
+
+            unidex::ConfigurationResolver resolver(
+                paths
+            );
+
+            if (list_modes) {
+
+                const auto names =
+                    resolver.list_modes();
+
+                if (json_output) {
+
+                    nlohmann::json output = {
+
+                        {"directory",
+                            resolver.paths()
+                                .modes_directory.string()},
+
+                        {"count", names.size()},
+
+                        {"modes", names}
+                    };
+
+                    std::cout
+                        << output.dump(4)
+                        << '\n';
+
+                } else {
+
+                    for (const auto& name : names) {
+
+                        std::cout
+                            << name
+                            << '\n';
+                    }
+                }
+
+                return EXIT_SUCCESS;
+            }
+
+            if (!mode_info.empty()) {
+
+                std::cout
+                    << resolver.load_mode(mode_info)
+                        .dump(4)
+                    << '\n';
+
+                return EXIT_SUCCESS;
+            }
+
+            if (!show_config) {
+
+                throw std::runtime_error(
+                    "Demultiplexing is not implemented yet. "
+                    "Use --show-config to inspect the "
+                    "merged configuration."
+                );
+            }
+
+            nlohmann::json overrides =
+                nlohmann::json::object();
+
+            if (thread_override > 0) {
+
+                overrides["processing"]["threads"] =
+                    thread_override;
+            }
+
+            const auto merged =
+                resolver.merge_run(
+                    run_config,
+                    overrides
+                );
+
+            std::cout
+                << merged.summary().dump(4)
+                << '\n';
+
+            return EXIT_SUCCESS;
+
+        } catch (const std::exception& error) {
+
+            std::cerr
+                << "ERROR: "
+                << error.what()
+                << '\n';
+
+            return EXIT_FAILURE;
+        }
+    }
 
     if (list_indexes || !index_info.empty()) {
 

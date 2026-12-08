@@ -373,3 +373,48 @@ overridden by a higher-priority configuration layer.
 
 Wildcard and range-based identifier selection are not
 supported in the initial implementation.
+
+### Configuration resolver implementation
+
+Configuration resolution is divided into stages:
+
+1. Strict JSON loading and configuration discovery.
+2. Layered configuration merging.
+3. Materialization of inherited defaults.
+4. Barcode whitelist and dependency resolution.
+5. Structural and semantic validation.
+6. Construction of the executable run configuration.
+
+Duplicate JSON keys are rejected.
+
+Configuration comments are recursively removed.
+
+A merged configuration is not necessarily executable.
+
+The initial inspection output explicitly reports:
+
+    status: merged_not_validated
+    execution_ready: false
+
+For multi-mode configurations, resolve each mode independently.
+
+Shared run overrides apply to every selected mode.
+Mode-specific run overrides apply after shared run overrides.
+Explicit CLI overrides have highest priority.
+
+Mode selection order is preserved.
+
+The same mode name cannot be selected twice in the initial
+implementation.
+
+Mode configuration filenames must match their declared names.
+
+The configuration merge preserves source file provenance.
+
+The --show-config command displays merged settings without
+opening sequencing data or running demultiplexing.
+
+Run-wide execution settings and compatible physical input
+requirements must be validated before execution.
+
+A shared thread budget is not multiplied by the number of modes.

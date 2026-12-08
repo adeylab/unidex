@@ -60,7 +60,7 @@ def test_all_schemas_are_valid():
     [
         ("unidex.json", "global"),
         ("modes/s3.json", "mode"),
-        ("modes/scMET_ultima.json", "mode"),
+        ("modes/sciMET_ultima_UG100.json", "mode"),
         ("examples/modes/example_full.json", "mode"),
         ("examples/runs/s3_run.json", "run"),
         ("examples/runs/ultima_run.json", "run")
@@ -575,7 +575,7 @@ def test_clear_inline_sequences(sequences):
 def test_index_subset_selection(indexes):
     cfg = {
         "run": "subset_test",
-        "mode": "scMET_ultima",
+        "mode": "sciMET_ultima_UG100",
         "barcodes": {
             "TN5": {
                 "indexes": indexes
@@ -609,7 +609,7 @@ def test_index_subset_selection(indexes):
 def test_invalid_index_subset_selection(indexes):
     cfg = {
         "run": "subset_test",
-        "mode": "scMET_ultima",
+        "mode": "sciMET_ultima_UG100",
         "barcodes": {
             "TN5": {
                 "indexes": indexes

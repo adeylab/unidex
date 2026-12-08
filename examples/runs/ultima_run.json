@@ -2,7 +2,7 @@
     "_comment": "Example Ultima run. Select only the index plates used in the actual library preparation.",
     "schema_version": 1,
     "run": "451697-20261130_2136",
-    "mode": "scMET_ultima",
+    "mode": "sciMET_ultima_UG100",
     "input": {
         "directory": "Globus/CRO-1536/451697-20261130_2136"
     },

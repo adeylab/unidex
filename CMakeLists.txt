@@ -54,6 +54,7 @@ target_link_libraries(
 add_library(
     unidex_core STATIC
     src/index_registry.cpp
+    src/configuration.cpp
 )
 
 target_include_directories(
@@ -124,6 +125,7 @@ if(BUILD_TESTING)
         unidex_tests
         tests/unit/test_dependencies.cpp
         tests/unit/test_index_registry.cpp
+        tests/unit/test_configuration.cpp
     )
 
     target_link_libraries(
