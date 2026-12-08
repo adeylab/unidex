@@ -12,15 +12,15 @@
     "barcodes": {
         "LIG": {
             "indexes": [
-                "sciMETv3_ligation_plate1",
-                "sciMETv3_ligation_plate2"
+                "i7_TruLig_plate1",
+                "i7_TruLig_plate2"
             ]
         },
         "TN5": {
             "indexes": [
-                "sciMET_Tn5_plate1",
-                "sciMET_Tn5_plate2",
-                "sciMET_Tn5_plate3"
+                "tn5_scale_plate1",
+                "tn5_scale_plate2",
+                "tn5_scale_plate3"
             ]
         }
     },

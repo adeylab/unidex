@@ -74,8 +74,8 @@
                 "type": "sequence"
             },
             "indexes": [
-                "sciMETv3_ligation_plate1",
-                "sciMETv3_ligation_plate2"
+                "i7_TruLig_plate1",
+                "i7_TruLig_plate2"
             ],
             "matching": {
                 "distance_metric": "edit",
@@ -94,7 +94,7 @@
             },
             "indexes": [
                 {
-                    "set": "sciMET_Tn5_plate1",
+                    "set": "tn5_scale_plate1",
                     "ids": [
                         "A01",
                         "A02",
@@ -102,7 +102,7 @@
                     ]
                 },
                 {
-                    "set": "sciMET_Tn5_plate2",
+                    "set": "tn5_scale_plate2",
                     "ids": [
                         "B01",
                         "B02",
