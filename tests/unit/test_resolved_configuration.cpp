@@ -1199,3 +1199,163 @@ TEST_CASE(
         unidex::validate_configuration(run).passed()
     );
 }
+
+
+TEST_CASE(
+    "Named architecture references resolve correctly",
+    "[validation][references]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg = run.modes[0].configuration;
+
+    cfg["read_structure"]["R1"] = Json::parse(R"JSON(
+    [
+        {
+            "id": "test_adapter",
+            "type": "adapter"
+        },
+        {
+            "id": "TN5",
+            "type": "barcode"
+        },
+        {
+            "type": "discard",
+            "length": 5
+        },
+        {
+            "id": "insert_R1",
+            "type": "insert",
+            "end": {
+                "method": "adapter_or_read_end",
+                "adapter": "test_adapter"
+            }
+        }
+    ]
+    )JSON");
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    INFO(report.summary().dump(2));
+
+    REQUIRE(report.passed());
+}
+
+
+TEST_CASE(
+    "Invalid architecture references are rejected",
+    "[validation][references]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg = run.modes[0].configuration;
+
+    std::string expected_path;
+
+    SECTION("Unknown barcode") {
+
+        cfg["read_structure"]["I1"] = Json::parse(R"JSON(
+        [
+            {
+                "id": "missing_barcode",
+                "type": "barcode"
+            }
+        ]
+        )JSON");
+
+        expected_path = "read_structure.I1.0.id";
+    }
+
+    SECTION("Metadata role used as sequence barcode") {
+
+        cfg["read_structure"]["I1"] = Json::parse(R"JSON(
+        [
+            {
+                "id": "PCR",
+                "type": "barcode"
+            }
+        ]
+        )JSON");
+
+        expected_path = "read_structure.I1.0.id";
+    }
+
+    SECTION("Unknown adapter") {
+
+        cfg["read_structure"]["I1"] = Json::parse(R"JSON(
+        [
+            {
+                "id": "missing_adapter",
+                "type": "adapter"
+            }
+        ]
+        )JSON");
+
+        expected_path = "read_structure.I1.0.id";
+    }
+
+    SECTION("Unknown insert boundary adapter") {
+
+        cfg["read_structure"]["R1"][0]["end"] = {
+            {"method", "adapter_or_read_end"},
+            {"adapter", "missing_adapter"}
+        };
+
+        expected_path =
+            "read_structure.R1.0.end.adapter";
+    }
+
+    SECTION("Unknown cleanup adapter") {
+
+        cfg["trimming"]["R1"]["internal_adapter_cleanup"] = {
+            {"enabled", true},
+            {"adapters", Json::array({"missing_adapter"})}
+        };
+
+        expected_path =
+            "trimming.R1.internal_adapter_cleanup.adapters";
+    }
+
+    SECTION("Invalid UMI length") {
+
+        cfg["read_structure"]["I1"] = Json::parse(R"JSON(
+        [
+            {
+                "id": "UMI1",
+                "type": "umi",
+                "length": 0
+            }
+        ]
+        )JSON");
+
+        expected_path = "read_structure.I1.0.length";
+    }
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+
+    bool found = false;
+
+    for (const auto& issue : report.issues) {
+
+        if (
+            issue.severity == "error"
+            && issue.path == expected_path
+        ) {
+            found = true;
+        }
+    }
+
+    INFO(report.summary().dump(2));
+
+    REQUIRE(found);
+}

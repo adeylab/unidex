@@ -715,6 +715,232 @@ void validate_architecture_consistency(
 }
 
 
+// Validate references to named barcode and adapter definitions.
+
+void validate_architecture_references(
+    const ResolvedMode& mode,
+    ValidationReport& report
+)
+{
+    const auto& cfg = mode.configuration;
+
+    const auto structure =
+        field(cfg, "read_structure");
+
+    const auto adapters =
+        field(cfg, "adapters");
+
+    auto check_adapter =
+        [&](const Json& id, const std::string& path) {
+
+            if (!nonempty_string(id)) {
+
+                report.error(
+                    mode.name,
+                    path,
+                    "Missing or invalid adapter identifier"
+                );
+
+                return;
+            }
+
+            const auto name = id.get<std::string>();
+
+            if (
+                !adapters.is_object()
+                || !adapters.contains(name)
+            ) {
+
+                report.error(
+                    mode.name,
+                    path,
+                    "Unknown adapter definition: " + name
+                );
+            }
+        };
+
+    if (structure.is_object()) {
+
+        for (
+            const auto& [stream, components]
+            : structure.items()
+        ) {
+
+            if (!components.is_array()) {
+                continue;
+            }
+
+            for (
+                std::size_t i = 0;
+                i < components.size();
+                ++i
+            ) {
+
+                const auto& component =
+                    components.at(i);
+
+                if (!component.is_object()) {
+                    continue;
+                }
+
+                const auto path =
+                    "read_structure."
+                    + stream
+                    + "."
+                    + std::to_string(i);
+
+                const auto type =
+                    field(component, "type");
+
+                const auto id =
+                    field(component, "id");
+
+                if (type == "barcode") {
+
+                    if (!nonempty_string(id)) {
+
+                        report.error(
+                            mode.name,
+                            path + ".id",
+                            "Barcode component requires an ID"
+                        );
+
+                    } else {
+
+                        const auto name =
+                            id.get<std::string>();
+
+                        const auto it =
+                            mode.barcodes.find(name);
+
+                        if (it == mode.barcodes.end()) {
+
+                            report.error(
+                                mode.name,
+                                path + ".id",
+                                "Unknown barcode definition: "
+                                + name
+                            );
+
+                        } else if (
+                            it->second.source_type
+                            != "sequence"
+                        ) {
+
+                            report.error(
+                                mode.name,
+                                path + ".id",
+                                "Read barcode component must "
+                                "reference a sequence-derived role"
+                            );
+                        }
+                    }
+                }
+
+                if (type == "adapter") {
+
+                    check_adapter(
+                        id,
+                        path + ".id"
+                    );
+                }
+
+                const auto end =
+                    field(component, "end");
+
+                if (end.is_object()) {
+
+                    const auto method =
+                        field(end, "method");
+
+                    if (
+                        method == "adapter_or_read_end"
+                        || end.contains("adapter")
+                    ) {
+
+                        check_adapter(
+                            field(end, "adapter"),
+                            path + ".end.adapter"
+                        );
+                    }
+                }
+
+                if (
+                    type == "discard"
+                    || type == "umi"
+                    || type == "metadata"
+                ) {
+
+                    const auto length =
+                        field(component, "length");
+
+                    if (!positive_integer(length)) {
+
+                        report.error(
+                            mode.name,
+                            path + ".length",
+                            "Expected a positive fixed length"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    const auto trimming =
+        field(cfg, "trimming");
+
+    if (trimming.is_object()) {
+
+        for (const auto& [read, trim] : trimming.items()) {
+
+            if (!trim.is_object()) {
+                continue;
+            }
+
+            const auto cleanup =
+                field(trim, "internal_adapter_cleanup");
+
+            if (
+                cleanup.is_object()
+                && field(cleanup, "enabled") == true
+            ) {
+
+                const auto references =
+                    field(cleanup, "adapters");
+
+                const auto path =
+                    "trimming."
+                    + read
+                    + ".internal_adapter_cleanup.adapters";
+
+                if (
+                    !references.is_array()
+                    || references.empty()
+                ) {
+
+                    report.error(
+                        mode.name,
+                        path,
+                        "Enabled cleanup requires adapter references"
+                    );
+
+                } else {
+
+                    for (const auto& reference : references) {
+
+                        check_adapter(
+                            reference,
+                            path
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 // Trimming validation.
 
 void validate_trimming(
@@ -1094,6 +1320,8 @@ ValidationReport validate_configuration(
         validate_architecture(mode, report);
 
         validate_architecture_consistency(mode, report);
+
+        validate_architecture_references(mode, report);
 
         validate_trimming(mode, report);
 
