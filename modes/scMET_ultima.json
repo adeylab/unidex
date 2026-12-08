@@ -1,0 +1,271 @@
+{
+    "_comment": "Ultima sciMET mode based on the CRO-1536 production workflow. Exact algorithmic equivalence will be evaluated during benchmarking.",
+
+    "schema_version": 1,
+    "name": "scMET_ultima",
+    "description": "Single-read sciMET demultiplexing from PCR-assigned Ultima CRAM files.",
+
+    "input": {
+        "platform": "ultima",
+        "format": "cram",
+        "layout": "single_end",
+        "required_streams": ["R1"],
+
+        "streams": {
+            "R1": {
+                "source": "alignment_sequence"
+            }
+        },
+
+        "alignment": {
+            "reference": null,
+            "require_unaligned": true,
+            "include_secondary": false,
+            "include_supplementary": false
+        }
+    },
+
+    "barcodes": {
+        "PCR": {
+            "_comment": "Use the PCR identity assigned by Ultima rather than searching for a sequence barcode.",
+
+            "source": {
+                "type": "alignment_tag",
+                "tag": "RG",
+                "validate_against_manifest": true
+            },
+
+            "matching": {
+                "distance_metric": "exact",
+                "max_distance": 0
+            },
+
+            "output_representation": "id"
+        },
+
+        "LIG": {
+            "_comment": "The selected index sets are supplied by the run configuration.",
+
+            "indexes": [],
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "reverse_complement": true,
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 1
+            },
+
+            "output_representation": "sequence"
+        },
+
+        "TN5": {
+            "_comment": "Use the preparation-specific Tn5 indexes supplied by the run configuration.",
+
+            "indexes": [],
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "reverse_complement": false,
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 1
+            },
+
+            "output_representation": "sequence"
+        }
+    },
+
+    "adapters": {
+        "prefix": {
+            "sequences": [
+                "AAGCAGAAGACGGCATACGAGAT"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 3
+            }
+        },
+
+        "internal": {
+            "sequences": [
+                "GTGACTGGAGTTCAGAGTGTGCTCTTCCGATCT",
+                "GTGACTGGAGTTCAGACGTGTGCTCTTCCGATCT"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 3
+            }
+        },
+
+        "mosaic_end": {
+            "sequences": [
+                "AGATGTGTATAAGAGATAG",
+                "AGATGTGTATAAGAGACAG"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 3
+            }
+        },
+
+        "reverse_adapter": {
+            "sequences": [
+                "AGATCGGAAGAGCGTCGTGT"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 2
+            }
+        }
+    },
+
+    "read_structure": {
+        "R1": [
+            {
+                "type": "adapter",
+                "id": "prefix",
+                "required": true,
+                "joint_group": "proximal",
+
+                "search": {
+                    "method": "anchored",
+                    "position": "start"
+                }
+            },
+            {
+                "type": "barcode",
+                "id": "LIG",
+                "joint_group": "proximal"
+            },
+            {
+                "type": "adapter",
+                "id": "internal",
+                "required": true,
+                "joint_group": "proximal"
+            },
+            {
+                "type": "barcode",
+                "id": "TN5",
+                "joint_group": "proximal"
+            },
+            {
+                "type": "adapter",
+                "id": "mosaic_end",
+                "required": true,
+                "joint_group": "proximal"
+            },
+            {
+                "type": "insert",
+                "id": "insert_R1",
+
+                "end": {
+                    "method": "adapter_or_read_end",
+                    "adapter": "reverse_adapter"
+                }
+            }
+        ]
+    },
+
+    "assignment": {
+        "required_barcodes": ["PCR", "LIG", "TN5"],
+        "ambiguous_boundary": "reject"
+    },
+
+    "output_reads": {
+        "R1": {
+            "components": ["insert_R1"]
+        }
+    },
+
+    "trimming": {
+        "R1": {
+            "trim_5prime": 0,
+            "trim_3prime": 10,
+            "minimum_length": 25,
+
+            "residual_trimming": {
+                "enabled": true,
+
+                "5prime_sequences": [
+                    "TATAAGAGATAG",
+                    "GCTCTTCCGATCT",
+                    "TATAAGAGACAG"
+                ],
+
+                "3prime_sequences": [
+                    "CTATCTCTTATA",
+                    "CTGTCTCTTATA",
+                    "AGATCGGAAGAGC"
+                ],
+
+                "distance_metric": "edit",
+                "max_distance": 1,
+                "max_rounds": 3
+            },
+
+            "internal_adapter_cleanup": {
+                "enabled": true,
+
+                "adapters": [
+                    "prefix",
+                    "internal",
+                    "mosaic_end",
+                    "reverse_adapter"
+                ],
+
+                "max_distance": 0,
+                "action": "truncate_at_first_match"
+            },
+
+            "quality_trimming": {
+                "enabled": false
+            }
+        }
+    },
+
+    "read_names": {
+        "style": "custom",
+        "barcode_order": ["PCR", "LIG", "TN5"],
+        "barcode_separator": "-",
+        "counter_scope": "barcode_combination",
+        "template": "{barcodes}:{counter}"
+    },
+
+    "output": {
+        "format": "fastq",
+        "partition_by": ["PCR"],
+        "filename_template": "{run}.{PCR}.{extension}",
+
+        "write_failed": false,
+        "write_unassigned": false,
+
+        "alignment_tags": {
+            "RG": {
+                "source": "barcode",
+                "id": "PCR",
+                "representation": "id"
+            },
+            "ba": {
+                "source": "barcode",
+                "id": "LIG",
+                "representation": "sequence"
+            },
+            "bb": {
+                "source": "barcode",
+                "id": "TN5",
+                "representation": "sequence"
+            }
+        }
+    }
+}

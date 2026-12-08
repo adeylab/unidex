@@ -1,0 +1,37 @@
+{
+    "_comment": "Example of a routine Illumina s3 demultiplexing run.",
+
+    "schema_version": 1,
+    "run": "example_s3ATAC",
+    "mode": "s3",
+
+    "input": {
+        "directory": "example_NovaSeq_run"
+    },
+
+    "processing": {
+        "threads": 32
+    },
+
+    "barcodes": {
+        "index1": {
+            "indexes": ["TruSeq_i7_10bp"]
+        },
+
+        "index2": {
+            "indexes": ["TruSeq_i5_10bp"]
+        },
+
+        "index3": {
+            "indexes": ["s3_Tn5_8bp_288"]
+        }
+    },
+
+    "output": {
+        "format": "fastq"
+    },
+
+    "slack": {
+        "enabled": true
+    }
+}

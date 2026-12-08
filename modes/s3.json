@@ -1,0 +1,135 @@
+{
+    "schema_version": 1,
+    "name": "s3",
+    "description": "Combinatorial indexing with an inline Tn5 barcode.",
+
+    "input": {
+        "platform": "illumina",
+        "format": "fastq",
+        "layout": "paired_end",
+        "required_streams": ["R1", "I1", "I2", "R2"]
+    },
+
+    "barcodes": {
+        "index1": {
+            "indexes": ["TruSeq_i7_10bp"]
+        },
+
+        "index2": {
+            "indexes": ["TruSeq_i5_10bp"]
+        },
+
+        "index3": {
+            "indexes": ["s3_Tn5_8bp"]
+        }
+    },
+
+    "adapters": {
+        "mosaic_end": {
+            "_comment": "Tn5 mosaic end recognition sequence in sequencing orientation.",
+
+            "sequences": [
+                "AGATGTGTATAAGAGACAG"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 2,
+                "minimum_overlap": 19
+            }
+        }
+    },
+
+    "read_structure": {
+        "R1": [
+            {
+                "type": "insert",
+                "id": "insert_R1",
+                "length": "remaining"
+            }
+        ],
+
+        "I1": [
+            {
+                "type": "barcode",
+                "id": "index1"
+            }
+        ],
+
+        "I2": [
+            {
+                "type": "barcode",
+                "id": "index2"
+            }
+        ],
+
+        "R2": [
+            {
+                "_comment": "Identify the inline Tn5 barcode jointly with the downstream mosaic end.",
+
+                "type": "barcode",
+                "id": "index3",
+                "joint_group": "Tn5_structure"
+            },
+            {
+                "_comment": "Recognize and remove the Tn5 mosaic end, accounting for sequence errors.",
+
+                "type": "adapter",
+                "id": "mosaic_end",
+                "required": true,
+                "joint_group": "Tn5_structure"
+            },
+            {
+                "_comment": "Retain the genomic insert following the recognized mosaic end.",
+
+                "type": "insert",
+                "id": "insert_R2",
+                "length": "remaining"
+            }
+        ]
+    },
+
+    "output_reads": {
+        "R1": {
+            "components": ["insert_R1"]
+        },
+
+        "R2": {
+            "components": ["insert_R2"]
+        }
+    },
+
+    "trimming": {
+        "R2": {
+            "_comment": "Remove the first genomic base following the mosaic end because it is typically low quality.",
+
+            "trim_5prime": 1
+        }
+    },
+
+    "read_names": {
+        "style": "legacy",
+        "barcode_order": [
+            "index1",
+            "index2",
+            "index3"
+        ]
+    },
+
+    "output": {
+        "alignment_tags": {
+            "RG": {
+                "source": "barcode_combination",
+                "barcodes": ["index1", "index2"],
+                "representation": "sequence",
+                "separator": "-"
+            },
+
+            "bb": {
+                "source": "barcode",
+                "id": "index3",
+                "representation": "sequence"
+            }
+        }
+    }
+}

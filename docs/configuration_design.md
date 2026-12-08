@@ -1,0 +1,274 @@
+# UniDex configuration design
+
+## Configuration layers
+
+From lowest to highest priority:
+
+1. Built-in defaults
+2. Global unidex.json
+3. Mode JSON
+4. Run JSON
+5. Explicit CLI overrides
+
+Objects merge recursively. Arrays replace inherited arrays.
+Null clears an inherited field where permitted.
+
+Fields beginning with _comment are ignored.
+
+Unknown JSON fields produce validation errors.
+Deprecated legacy flags produce warnings.
+
+## Input
+
+Support platform-specific directory discovery, explicit files,
+explicit logical streams, and input manifests.
+
+Supported input formats: FASTQ, BAM and CRAM.
+
+Illumina input supports arbitrary numbers of lanes.
+Ultima input supports recursive CRAM discovery and manifests.
+
+Input streams must be synchronized and validated.
+
+## Index registry
+
+Standard index sets are maintained in indexes/.
+
+Resolve named sets by their exact registry name without
+requiring a file extension.
+
+Custom index files use explicit paths.
+
+New index file formats:
+
+- One column: nucleotide sequence
+- Two columns: ID followed by nucleotide sequence
+
+Barcode lengths are inferred from the selected index sets.
+Multiple lengths within a set are permitted.
+
+Index sets can be combined.
+
+Missing named sets and conflicting identities produce errors.
+Requesting an ID from a sequence-only set produces an error.
+
+Legacy three-column index files may be supported through
+the legacy compatibility layer.
+
+## Read architecture
+
+Read structure is an ordered sequence of components.
+
+Component types include:
+
+- barcode
+- adapter
+- insert
+- discard
+- umi
+- metadata
+
+Sequence coordinates are zero-based.
+Search windows use half-open intervals.
+
+Adjacent components may belong to a joint matching group.
+This permits simultaneous barcode and boundary resolution.
+
+Barcode sources may include sequence, alignment tags,
+read names, filenames, constants, and manifest metadata.
+
+Adapter sequences and alternatives belong to mode definitions.
+
+## Threading
+
+A total thread budget is divided among input, processing
+and output stages.
+
+Stage-specific counts may be automatically assigned or
+explicitly specified.
+
+Automatic CPU detection considers affinity and resource limits,
+independently of OpenMP environment settings.
+
+## Output
+
+Support FASTQ, unaligned BAM and unaligned CRAM.
+
+Read names, barcode tags and output partitioning are
+independently configurable.
+
+Support RG, ba and bb tags.
+
+All RG tag values must have corresponding header records.
+
+Write outputs to temporary files and publish them only
+after successful completion and validation.
+
+## Annotations
+
+Use exact matching against specified barcode identities.
+
+Wildcard annotation is not supported in the initial release.
+
+## Reporting
+
+Collect QC during processing.
+
+Generate a resolved configuration, text report, QC JSON,
+PNG dashboard and PDF dashboard.
+
+Automatically draw read architecture from the resolved mode.
+
+Include run parameters, assignment, barcode correction,
+adapter statistics, read lengths, sample representation,
+barcode-combination depth and computational performance.
+
+Support optional automatic Slack delivery.
+
+## Legacy compatibility
+
+Import supported legacy modes into the same internal
+representation as JSON modes.
+
+ASCII barcode compression and read-count batching
+are deprecated and ignored with explicit warnings.
+
+Wildcard annotations are unsupported.
+
+New functionality need not be represented in legacy modes.
+
+## Status
+
+These files constitute a draft feature specification.
+
+Field semantics will be finalized before implementing the
+configuration resolver and processing engine.
+
+## Finalized configuration semantics
+
+### Barcode orientation and representation
+
+Index files store sequences in their canonical orientation.
+
+The reverse_complement setting is barcode-role-specific and
+controls whether the canonical whitelist is reverse-complemented
+for sequence matching.
+
+Barcode output representation is independent of matching
+orientation.
+
+Supported representations:
+
+- sequence: corrected sequence in original sequencing orientation
+- canonical_sequence: corrected sequence as stored in the index file
+- observed_sequence: original uncorrected sequence
+- id: identifier associated with the corrected sequence
+
+The default representation is sequence.
+
+If an entire input stream is reverse-complemented before parsing,
+retain the orientation information needed to reconstruct the
+original sequencing orientation.
+
+### Shared indexes across modes
+
+Different modes may use identical or overlapping index sets at
+identical or different extraction positions.
+
+Do not require index sets to be mutually exclusive across modes.
+
+Index deduplication and identity conflict validation occur within
+each resolved barcode role.
+
+Mode assignment depends on satisfying the complete set of
+requirements for that mode, including required barcode identities,
+adapter recognition, and allowed barcode combinations.
+
+A successful match to an individual barcode shared by multiple
+modes does not constitute ambiguity.
+
+Identical matching operations may be reused across modes as a
+performance optimization, provided assignment semantics are
+unchanged.
+
+### Multiple-mode assignment
+
+Supported mode assignment policies:
+
+- all: output to every successfully matched mode
+- first: select the first successfully matched mode
+- unique: reject input matching multiple complete modes
+
+The default policy is all.
+
+Mode order is explicitly defined by the run configuration.
+
+### Ambiguity
+
+Reject equally optimal conflicting barcode identities.
+
+Reject equally optimal conflicting extraction boundaries.
+
+Record barcode and boundary ambiguity separately from ordinary
+matching failures.
+
+Report ambiguity counts by barcode role, adapter, input stream,
+and mode where applicable.
+
+An ambiguous or failed match within one mode does not prevent
+independent assignment to another mode.
+
+### Thread budget
+
+The total thread budget includes input decoding, processing,
+output encoding, compression, and orchestration.
+
+Automatic allocation must respect available CPU resources and
+explicit user thread limits.
+
+Preserve read order by default.
+
+### QC accounting
+
+Distinguish unique input read groups from per-mode matches,
+selected mode assignments, retained assignments, and physical
+output records.
+
+For synchronized Illumina input, one read group corresponds to
+one sequencing observation across its associated streams.
+
+For single-end Ultima input, one read group corresponds to one
+input sequencing record.
+
+Report the number of inputs matching zero, one, or multiple modes.
+
+Per-mode assignment totals may exceed the total number of
+unique input read groups.
+
+Report filtering and assignment losses using explicit denominators.
+
+### Dashboard
+
+Generate dashboard sections dynamically from resolved mode
+architectures and available QC statistics.
+
+Index reads support the same component parsing and visualization
+as genomic reads.
+
+Include shared-mode assignment and ambiguity statistics when
+multiple modes are selected.
+
+### s3 architecture and terminology
+
+Describe s3 as combinatorial indexing with an inline Tn5 barcode.
+
+Do not describe s3 as three-level combinatorial indexing.
+
+Recognize the 19 bp Tn5 mosaic end following the inline barcode
+rather than discarding a fixed 20 bp.
+
+After recognizing and removing the mosaic end, trim one additional
+base from the 5-prime end of the retained R2 sequence.
+
+Validate the mosaic end sequence and matching tolerance against
+historical sequencing datasets.

@@ -1,0 +1,522 @@
+{
+    "_comment": "Comprehensive fictional mode demonstrating UniDex capabilities. Index names and assay architecture are illustrative.",
+
+    "schema_version": 1,
+    "name": "example_full",
+    "description": "Example of complex combinatorial indexing with structured genomic and index reads.",
+
+    "input": {
+        "_comment": "Define the required logical input streams. All streams support the same sequence parsing capabilities.",
+
+        "platform": "illumina",
+        "format": "fastq",
+        "layout": "paired_end",
+        "required_streams": ["R1", "I1", "I2", "R2"],
+        "reverse_complement_streams": []
+    },
+
+    "barcodes": {
+        "_comment": "Barcode definitions are independent of their physical positions. Lengths are inferred from index sets.",
+
+        "PCR_i7": {
+            "_comment": "Barcode with substitution-only Hamming correction.",
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "indexes": ["TruSeq_i7_10bp"],
+
+            "matching": {
+                "distance_metric": "hamming",
+                "max_distance": 2
+            },
+
+            "reverse_complement": false,
+            "output_representation": "sequence"
+        },
+
+        "PCR_i5": {
+            "_comment": "Reverse-complement the whitelist before matching.",
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "indexes": ["TruSeq_i5_10bp"],
+
+            "matching": {
+                "distance_metric": "hamming",
+                "max_distance": 1
+            },
+
+            "reverse_complement": true,
+            "output_representation": "sequence"
+        },
+
+        "IDX4": {
+            "_comment": "Additional barcode located within I1 after an internal adapter. Demonstrates multiple barcodes within a single index read.",
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "indexes": ["SCI_Tn5_i7"],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 1
+            },
+
+            "reverse_complement": false,
+            "output_representation": "sequence"
+        },
+
+        "LIG": {
+            "_comment": "Merge multiple named index sets and allow variable-length edit-distance matching.",
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "indexes": [
+                "sciMETv3_ligation_plate1",
+                "sciMETv3_ligation_plate2"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 1,
+                "max_insertions": 1,
+                "max_deletions": 1,
+                "max_substitutions": 1
+            },
+
+            "reverse_complement": true,
+            "output_representation": "sequence"
+        },
+
+        "TN5": {
+            "_comment": "An explicitly supplied custom index file. This example is a placeholder.",
+
+            "source": {
+                "type": "sequence"
+            },
+
+            "indexes": [
+                "/path/to/custom_tn5_indexes.tsv"
+            ],
+
+            "matching": {
+                "distance_metric": "hamming",
+                "max_distance": 1
+            },
+
+            "reverse_complement": false,
+            "output_representation": "sequence"
+        }
+    },
+
+    "adapters": {
+        "_comment": "Define all structural adapter sequences within the mode.",
+
+        "adapter_A": {
+            "sequences": [
+                "AAGCAGAAGACGGCATACGAGAT"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 3,
+                "minimum_overlap": 18
+            }
+        },
+
+        "adapter_B": {
+            "_comment": "Multiple alternative valid adapter sequences.",
+
+            "sequences": [
+                "GTGACTGGAGTTCAGAGTGTGCTCTTCCGATCT",
+                "GTGACTGGAGTTCAGACGTGTGCTCTTCCGATCT"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 3,
+                "minimum_overlap": 25
+            }
+        },
+
+        "index_adapter": {
+            "_comment": "Illustrative internal adapter separating two barcodes within index read I1.",
+
+            "sequences": [
+                "AGTCGATCAG"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 1,
+                "minimum_overlap": 9
+            }
+        },
+
+        "reverse_adapter": {
+            "sequences": [
+                "AGATCGGAAGAGCGTCGTGT"
+            ],
+
+            "matching": {
+                "distance_metric": "edit",
+                "max_distance": 2,
+                "minimum_overlap": 8
+            }
+        }
+    },
+
+    "read_structure": {
+        "_comment": "Ordered read components. Position is next by default. Explicit coordinates are zero-based. Genomic and index reads use the same component syntax.",
+
+        "R1": [
+            {
+                "_comment": "Resolve adjacent adapters and barcodes together.",
+
+                "type": "adapter",
+                "id": "adapter_A",
+                "required": true,
+                "joint_group": "proximal",
+
+                "search": {
+                    "method": "anchored",
+                    "position": "start",
+                    "max_offset": 3
+                }
+            },
+            {
+                "_comment": "Infer barcode lengths from indexes and allow indel correction.",
+
+                "type": "barcode",
+                "id": "LIG",
+                "joint_group": "proximal"
+            },
+            {
+                "_comment": "Jointly resolve the downstream adapter boundary.",
+
+                "type": "adapter",
+                "id": "adapter_B",
+                "required": true,
+                "joint_group": "proximal"
+            },
+            {
+                "_comment": "Extract an uncorrected UMI.",
+
+                "type": "umi",
+                "id": "UMI1",
+                "length": 8,
+                "maximum_ambiguous_bases": 1,
+                "minimum_base_quality": 0
+            },
+            {
+                "_comment": "Retain insert sequence until an optional reverse adapter or the read end.",
+
+                "type": "insert",
+                "id": "insert_R1",
+
+                "end": {
+                    "method": "adapter_or_read_end",
+                    "adapter": "reverse_adapter",
+                    "match_selection": "first_valid",
+                    "minimum_insert_length": 15
+                }
+            }
+        ],
+
+        "I1": [
+            {
+                "_comment": "First barcode within a structured index read.",
+
+                "type": "barcode",
+                "id": "PCR_i7",
+                "position": 0,
+                "joint_group": "I1_structure"
+            },
+            {
+                "_comment": "Recognize a structural adapter separating two barcodes. Allow sequence errors and variable boundaries.",
+
+                "type": "adapter",
+                "id": "index_adapter",
+                "required": true,
+                "joint_group": "I1_structure"
+            },
+            {
+                "_comment": "Second barcode in the same index read, extracted following the recognized adapter.",
+
+                "type": "barcode",
+                "id": "IDX4",
+                "joint_group": "I1_structure"
+            }
+        ],
+
+        "I2": [
+            {
+                "_comment": "Conventional index read. Demonstrate searching a bounded region for the best unique barcode assignment.",
+
+                "type": "barcode",
+                "id": "PCR_i5",
+
+                "search": {
+                    "method": "window",
+                    "start": 0,
+                    "end": 12,
+                    "match_selection": "best_unique"
+                }
+            }
+        ],
+
+        "R2": [
+            {
+                "type": "barcode",
+                "id": "TN5"
+            },
+            {
+                "_comment": "Discard a fixed number of bases without sequence matching.",
+
+                "type": "discard",
+                "length": 20
+            },
+            {
+                "_comment": "Extract arbitrary sequence metadata.",
+
+                "type": "metadata",
+                "id": "TAG1",
+                "length": 6
+            },
+            {
+                "_comment": "Retain the remainder of the read.",
+
+                "type": "insert",
+                "id": "insert_R2",
+                "length": "remaining"
+            }
+        ]
+    },
+
+    "assignment": {
+        "_comment": "Define requirements for successful mode assignment.",
+
+        "required_barcodes": [
+            "PCR_i7",
+            "PCR_i5",
+            "IDX4",
+            "LIG",
+            "TN5"
+        ],
+
+        "ambiguous_boundary": "reject",
+
+        "_comment_combinations": "Optional exact whitelist of allowed barcode combinations.",
+
+        "allowed_barcode_combinations": null
+    },
+
+    "output_reads": {
+        "_comment": "Reconstruct output reads from extracted components. Multiple components may be concatenated, including components extracted from index reads.",
+
+        "R1": {
+            "components": ["insert_R1"],
+            "reverse_complement": false
+        },
+
+        "R2": {
+            "components": ["insert_R2"],
+            "reverse_complement": false
+        }
+    },
+
+    "trimming": {
+        "_comment": "Apply trimming and filtering to reconstructed output reads.",
+
+        "R1": {
+            "trim_5prime": 0,
+            "trim_3prime": 10,
+            "minimum_length": 25,
+            "maximum_length": null,
+
+            "adapter_trimming": {
+                "_comment": "Trim additional adapters at the retained read ends.",
+
+                "enabled": true,
+                "adapters": ["reverse_adapter"],
+                "ends": ["3prime"],
+                "max_rounds": 3,
+                "trim_partial_matches": true
+            },
+
+            "residual_trimming": {
+                "_comment": "Remove short residual structural motifs.",
+
+                "enabled": true,
+
+                "5prime_sequences": [
+                    "TATAAGAGATAG",
+                    "GCTCTTCCGATCT"
+                ],
+
+                "3prime_sequences": [
+                    "CTATCTCTTATA",
+                    "AGATCGGAAGAGC"
+                ],
+
+                "distance_metric": "edit",
+                "max_distance": 1,
+                "minimum_overlap": 8,
+                "max_rounds": 3
+            },
+
+            "internal_adapter_cleanup": {
+                "_comment": "Truncate an insert at an internally detected structural adapter.",
+
+                "enabled": true,
+                "adapters": ["adapter_A", "adapter_B"],
+                "max_distance": 0,
+                "action": "truncate_at_first_match"
+            },
+
+            "quality_trimming": {
+                "enabled": true,
+                "method": "sliding_window",
+                "minimum_quality": 20,
+                "window_size": 4,
+                "ends": ["3prime"]
+            },
+
+            "sequence_filters": {
+                "_comment": "Optional composition and sequence complexity filters.",
+
+                "maximum_N_fraction": 0.1,
+                "minimum_mean_quality": null,
+                "maximum_homopolymer_length": null,
+                "minimum_entropy": null
+            }
+        },
+
+        "R2": {
+            "minimum_length": 25
+        },
+
+        "pair_filter": "require_both"
+    },
+
+    "read_names": {
+        "_comment": "Barcode order is independent of physical read architecture. Omit a barcode from this array to exclude it from the read name.",
+
+        "style": "custom",
+
+        "barcode_order": [
+            "PCR_i7",
+            "PCR_i5",
+            "IDX4",
+            "LIG",
+            "TN5"
+        ],
+
+        "barcode_separator": "-",
+        "metadata_order": ["UMI1", "TAG1"],
+        "metadata_format": "{id}={sequence}",
+        "metadata_separator": ":",
+
+        "counter_scope": "barcode_combination",
+        "preserve_original_name": true,
+
+        "template": "{barcodes}:{metadata}:{counter}:{original_name}/{read_number}"
+    },
+
+    "annotations": {
+        "_comment": "Exact annotation matching using a selected subset of corrected barcode identities.",
+
+        "enabled": false,
+        "file": null,
+
+        "match_by": [
+            {
+                "barcode": "PCR_i7",
+                "representation": "sequence"
+            },
+            {
+                "barcode": "PCR_i5",
+                "representation": "sequence"
+            }
+        ],
+
+        "sample_column": "sample"
+    },
+
+    "output": {
+        "_comment": "Demonstrate output partitioning and BAM/CRAM barcode tags.",
+
+        "format": "bam",
+
+        "partition_by": [
+            "mode",
+            "sample"
+        ],
+
+        "alignment_tags": {
+            "RG": {
+                "_comment": "Construct the read group from the corrected PCR barcodes.",
+
+                "source": "barcode_combination",
+                "barcodes": ["PCR_i7", "PCR_i5"],
+                "representation": "sequence",
+                "separator": "-"
+            },
+
+            "ba": {
+                "source": "barcode",
+                "id": "LIG",
+                "representation": "sequence"
+            },
+
+            "bb": {
+                "source": "barcode",
+                "id": "TN5",
+                "representation": "sequence"
+            },
+
+            "bc": {
+                "_comment": "Additional custom tag for the second barcode extracted from I1.",
+
+                "source": "barcode",
+                "id": "IDX4",
+                "representation": "sequence"
+            },
+
+            "RX": {
+                "source": "umi",
+                "id": "UMI1"
+            }
+        },
+
+        "failed_reads": {
+            "content": "original",
+            "include_index_reads": true,
+            "partition_by_failure_reason": false
+        },
+
+        "write_failed": true,
+        "write_unassigned": true
+    },
+
+    "qc": {
+        "_comment": "Override selected global QC defaults.",
+
+        "umi_statistics": true,
+        "per_combined_barcode_statistics": true
+    },
+
+    "dashboard": {
+        "_comment": "Use the global dashboard configuration with an assay-specific title.",
+
+        "title": "Example combinatorial indexing assay"
+    }
+}

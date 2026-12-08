@@ -1,0 +1,36 @@
+{
+    "_comment": "Example of an Ultima run with preparation-specific barcode sets.",
+
+    "schema_version": 1,
+    "run": "451697-20261130_2136",
+    "mode": "scMET_ultima",
+
+    "input": {
+        "directory": "Globus/CRO-1536/451697-20261130_2136"
+    },
+
+    "processing": {
+        "threads": 40
+    },
+
+    "barcodes": {
+        "LIG": {
+            "indexes": [
+                "sciMETv3_ligation_plate1",
+                "sciMETv3_ligation_plate2"
+            ]
+        },
+
+        "TN5": {
+            "indexes": ["sciMETv3_Tn5_MS8"]
+        }
+    },
+
+    "output": {
+        "format": "cram"
+    },
+
+    "slack": {
+        "enabled": true
+    }
+}
