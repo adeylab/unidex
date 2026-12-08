@@ -56,6 +56,7 @@ add_library(
     src/index_registry.cpp
     src/configuration.cpp
     src/resolved_configuration.cpp
+    src/configuration_validation.cpp
 )
 
 target_include_directories(

@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 
 #include "unidex/resolved_configuration.hpp"
+#include "unidex/configuration_validation.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -592,4 +593,367 @@ TEST_CASE(
         trim["quality_trimming"]["method"]
         == "sliding_window"
     );
+}
+
+
+namespace {
+
+unidex::ResolvedRun validation_fixture(
+    const ResolutionFixture& temp
+)
+{
+    auto run = temp.resolve();
+
+    auto& cfg = run.modes[0].configuration;
+
+    const auto additions = Json::parse(R"JSON(
+    {
+        "input": {
+            "platform": "illumina",
+            "format": "fastq"
+        },
+        "processing": {
+            "threads": 8,
+            "mode_assignment": "all"
+        },
+        "read_structure": {
+            "R1": [
+                {
+                    "id": "insert_R1",
+                    "type": "insert"
+                }
+            ]
+        },
+        "output_reads": {
+            "R1": {
+                "components": ["insert_R1"]
+            }
+        },
+        "trimming": {
+            "R1": {
+                "minimum_length": 25,
+                "maximum_length": null,
+                "trim_5prime": 0,
+                "trim_3prime": 0
+            }
+        },
+        "adapters": {
+            "test_adapter": {
+                "sequences": ["ACGTACGT"],
+                "matching": {
+                    "distance_metric": "edit",
+                    "max_distance": 1,
+                    "minimum_overlap": 8
+                }
+            }
+        }
+    }
+    )JSON");
+
+    cfg = unidex::merge_configurations(
+        cfg,
+        additions
+    );
+
+    return run;
+}
+
+}  // anonymous namespace
+
+
+TEST_CASE(
+    "Valid resolved configuration passes semantic checks",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    const auto run = validation_fixture(temp);
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    INFO(report.summary().dump(2));
+
+    REQUIRE(report.passed());
+
+    REQUIRE(report.error_count() == 0);
+
+    REQUIRE(
+        report.summary()["execution_ready"] == false
+    );
+}
+
+
+TEST_CASE(
+    "Invalid barcode matching parameters are rejected",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& matching =
+        run.modes[0].barcodes.at("TN5")
+            .configuration["matching"];
+
+    SECTION("Negative distance") {
+
+        matching["max_distance"] = -1;
+    }
+
+    SECTION("Distance exceeds barcode length") {
+
+        matching["max_distance"] = 4;
+    }
+
+    SECTION("Unknown distance metric") {
+
+        matching["distance_metric"] = "unknown";
+    }
+
+    SECTION("Exact matching with nonzero distance") {
+
+        matching["distance_metric"] = "exact";
+
+        matching["max_distance"] = 1;
+    }
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Invalid metadata barcode extraction is rejected",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& barcode =
+        run.modes[0].barcodes.at("PCR");
+
+    SECTION("Invalid alignment tag") {
+
+        barcode.configuration["source"]["tag"] =
+            "INVALID";
+    }
+
+    SECTION("Metadata error correction") {
+
+        barcode.configuration["matching"] = {
+
+            {"distance_metric", "edit"},
+
+            {"max_distance", 1}
+        };
+    }
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Invalid adapter definitions are rejected",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& adapter =
+        run.modes[0].configuration
+            ["adapters"]["test_adapter"];
+
+    SECTION("Invalid sequence") {
+
+        adapter["sequences"] =
+            Json::array({"ACGTXXXX"});
+    }
+
+    SECTION("Invalid minimum overlap") {
+
+        adapter["matching"]["minimum_overlap"] = 9;
+    }
+
+    SECTION("Empty adapter list") {
+
+        adapter["sequences"] = Json::array();
+    }
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Invalid output component references are rejected",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg =
+        run.modes[0].configuration;
+
+    SECTION("Unknown component") {
+
+        cfg["output_reads"]["R1"]["components"] =
+            Json::array({"nonexistent_insert"});
+    }
+
+    SECTION("Ambiguous component ID") {
+
+        cfg["read_structure"]["R2"] =
+            cfg["read_structure"]["R1"];
+    }
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Invalid trimming bounds are rejected",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& trim =
+        run.modes[0].configuration
+            ["trimming"]["R1"];
+
+    SECTION("Negative trimming") {
+
+        trim["trim_3prime"] = -10;
+    }
+
+    SECTION("Maximum smaller than minimum") {
+
+        trim["minimum_length"] = 25;
+
+        trim["maximum_length"] = 10;
+    }
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Multiple compatible modes pass validation",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto second = run.modes.front();
+
+    second.name = "second_mode";
+
+    run.modes.push_back(second);
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    INFO(report.summary().dump(2));
+
+    REQUIRE(report.passed());
+}
+
+
+TEST_CASE(
+    "Incompatible multi-mode settings are rejected",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto second = run.modes.front();
+
+    second.name = "second_mode";
+
+    SECTION("Different physical platforms") {
+
+        second.configuration["input"]["platform"] =
+            "ultima";
+    }
+
+    SECTION("Different input formats") {
+
+        second.configuration["input"]["format"] =
+            "cram";
+    }
+
+    SECTION("Different thread budgets") {
+
+        second.configuration["processing"]["threads"] =
+            16;
+    }
+
+    SECTION("Different assignment policies") {
+
+        second.configuration["processing"]
+            ["mode_assignment"] = "first";
+    }
+
+    run.modes.push_back(second);
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+}
+
+
+TEST_CASE(
+    "Validation collects multiple independent errors",
+    "[validation]"
+)
+{
+    ResolutionFixture temp;
+
+    auto run = validation_fixture(temp);
+
+    auto& cfg =
+        run.modes[0].configuration;
+
+    cfg["processing"]["threads"] = 0;
+
+    cfg["trimming"]["R1"]["trim_3prime"] = -1;
+
+    cfg["output_reads"]["R1"]["components"] =
+        Json::array({"missing"});
+
+    const auto report =
+        unidex::validate_configuration(run);
+
+    REQUIRE_FALSE(report.passed());
+
+    REQUIRE(report.error_count() >= 3);
 }

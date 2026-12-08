@@ -2,6 +2,7 @@
 #include "unidex/index_registry.hpp"
 #include "unidex/configuration.hpp"
 #include "unidex/resolved_configuration.hpp"
+#include "unidex/configuration_validation.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -84,6 +85,7 @@ int main(int argc, char** argv)
     bool list_modes = false;
     bool show_config = false;
     bool resolve_config = false;
+    bool validate_config = false;
     bool include_index_sequences = false;
 
     std::string mode_info;
@@ -124,6 +126,15 @@ int main(int argc, char** argv)
     )->needs(run_config_option);
 
     resolve_config_option->excludes(show_config_option);
+
+    auto* validate_config_option = app.add_flag(
+        "--validate",
+        validate_config,
+        "Resolve configuration and perform semantic checks"
+    )->needs(run_config_option);
+
+    validate_config_option->excludes(show_config_option);
+    validate_config_option->excludes(resolve_config_option);
 
     app.add_flag(
         "--include-index-sequences",
@@ -242,7 +253,11 @@ int main(int argc, char** argv)
                 return EXIT_SUCCESS;
             }
 
-            if (!show_config && !resolve_config) {
+            if (
+                !show_config
+                && !resolve_config
+                && !validate_config
+            ) {
 
                 throw std::runtime_error(
                     "Demultiplexing is not implemented yet. "
@@ -266,7 +281,35 @@ int main(int argc, char** argv)
                     overrides
                 );
 
-            if (resolve_config) {
+            if (validate_config) {
+
+                const auto resolved =
+                    unidex::resolve_configuration(
+                        merged,
+                        index_directory
+                    );
+
+                const auto report =
+                    unidex::validate_configuration(
+                        resolved
+                    );
+
+                auto output = report.summary();
+
+                output["run"] = resolved.name;
+
+                output["mode_count"] =
+                    resolved.modes.size();
+
+                std::cout
+                    << output.dump(4)
+                    << '\n';
+
+                return report.passed()
+                    ? EXIT_SUCCESS
+                    : EXIT_FAILURE;
+
+            } else if (resolve_config) {
 
                 const auto resolved =
                     unidex::resolve_configuration(

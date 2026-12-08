@@ -472,3 +472,44 @@ The sciMET Ultima UG100 mode is named:
 
     sciMET_ultima_UG100
 
+
+### Configuration validation levels
+
+Structural validation checks JSON syntax, schema versions,
+permitted fields, value types and required elements.
+
+The existing Python JSON Schema validator provides
+structural validation of global, mode and run documents.
+
+Semantic validation checks consistency within and between
+materialized configurations.
+
+The initial C++ semantic validation includes:
+
+- Barcode matching metrics and distance bounds.
+- Nonempty sequence-derived barcode whitelists.
+- Exact matching for metadata-derived barcodes.
+- Alignment tag syntax.
+- Adapter sequences and matching overlap constraints.
+- Read component identities and output references.
+- Trimming bounds and quality-trimming parameters.
+- Positive total processing thread budgets.
+- Valid mode assignment policies.
+- Shared processing, input platform and format compatibility.
+
+Validation reports collect multiple independent errors
+and provide the mode name, configuration path and message.
+
+The --validate command performs initial semantic checks
+after configuration merging and whitelist resolution.
+
+It returns a nonzero exit status for validation errors.
+
+A passing report does not indicate execution readiness.
+
+Physical sequencing input validation and additional
+architecture checks are separate development stages.
+
+Named output_reads objects receive complete inherited
+trimming defaults for each output read.
+
