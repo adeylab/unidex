@@ -1,0 +1,999 @@
+#include "unidex/input_discovery.hpp"
+#include "unidex/run_paths.hpp"
+
+#include <fnmatch.h>
+
+#include <algorithm>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+
+namespace unidex {
+
+namespace {
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+
+bool matches(
+    const std::string& pattern,
+    const std::string& value
+)
+{
+    return fnmatch(
+        pattern.c_str(),
+        value.c_str(),
+        0
+    ) == 0;
+}
+
+
+bool matches_any(
+    const std::vector<std::string>& patterns,
+    const std::string& value
+)
+{
+    return std::any_of(
+        patterns.begin(),
+        patterns.end(),
+        [&](const auto& pattern) {
+            return matches(pattern, value);
+        }
+    );
+}
+
+
+std::vector<fs::path> list_files(
+    const fs::path& directory,
+    bool recursive
+)
+{
+    std::vector<fs::path> files;
+
+    auto add_file = [&](const auto& entry) {
+
+        if (entry.is_regular_file()) {
+            files.push_back(entry.path());
+        }
+    };
+
+    if (recursive) {
+
+        for (
+            const auto& entry
+            : fs::recursive_directory_iterator(directory)
+        ) {
+            add_file(entry);
+        }
+
+    } else {
+
+        for (
+            const auto& entry
+            : fs::directory_iterator(directory)
+        ) {
+            add_file(entry);
+        }
+    }
+
+    std::sort(files.begin(), files.end());
+
+    return files;
+}
+
+
+bool is_fastq(const fs::path& path)
+{
+    const auto name =
+        path.filename().string();
+
+    return name.ends_with(".fastq")
+        || name.ends_with(".fastq.gz")
+        || name.ends_with(".fq")
+        || name.ends_with(".fq.gz");
+}
+
+
+// Check that a selected file can be opened.
+// Do not decode sequencing records here.
+
+DiscoveredFile make_file(
+    const std::string& stream,
+    const fs::path& path,
+    InputRecordFormat format,
+    std::set<fs::path>& seen
+)
+{
+    const auto canonical =
+        fs::canonical(path);
+
+    if (!seen.insert(canonical).second) {
+
+        throw std::runtime_error(
+            "Input file discovered more than once: "
+            + canonical.string()
+        );
+    }
+
+    std::ifstream input(
+        canonical,
+        std::ios::binary
+    );
+
+    if (!input) {
+
+        throw std::runtime_error(
+            "Cannot read input file: "
+            + canonical.string()
+        );
+    }
+
+    const auto size = fs::file_size(canonical);
+
+    if (size == 0) {
+
+        throw std::runtime_error(
+            "Empty input file: "
+            + canonical.string()
+        );
+    }
+
+    return {
+        {stream, canonical, format},
+        size
+    };
+}
+
+
+// Remove FASTQ and compression suffixes before grouping.
+
+std::string fastq_stem(
+    const fs::path& path
+)
+{
+    auto name = path.filename().string();
+
+    if (name.ends_with(".gz")) {
+        name.resize(name.size() - 3);
+    }
+
+    if (name.ends_with(".fastq")) {
+        name.resize(name.size() - 6);
+
+    } else if (name.ends_with(".fq")) {
+        name.resize(name.size() - 3);
+    }
+
+    return name;
+}
+
+
+struct IlluminaIdentity {
+
+    std::string group;
+
+    std::optional<unsigned int> lane;
+
+    std::optional<unsigned int> chunk;
+};
+
+
+IlluminaIdentity identify_illumina_file(
+    const fs::path& path,
+    const fs::path& directory,
+    const std::string& stream
+)
+{
+    const auto stem = fastq_stem(path);
+
+    const auto token =
+        "_" + stream + "_";
+
+    const auto position =
+        stem.find(token);
+
+    if (
+        position == std::string::npos
+        || stem.find(token, position + token.size())
+            != std::string::npos
+    ) {
+
+        throw std::runtime_error(
+            "Cannot uniquely identify stream token in "
+            + path.string()
+        );
+    }
+
+    const auto prefix =
+        stem.substr(0, position);
+
+    const auto suffix =
+        stem.substr(position + token.size());
+
+    const auto parent =
+        path.parent_path()
+            .lexically_relative(directory);
+
+    // Retain the parent directory, prefix and suffix.
+    // Replace only the physical stream identifier.
+
+    const auto group_name =
+        prefix + "_{stream}_" + suffix;
+
+    IlluminaIdentity result;
+
+    result.group =
+        (parent / group_name)
+            .lexically_normal().string();
+
+    static const std::regex lane_pattern(
+        R"((?:^|_)L([0-9]+)$)"
+    );
+
+    static const std::regex chunk_pattern(
+        R"(^([0-9]+)$)"
+    );
+
+    std::smatch match;
+
+    if (
+        std::regex_search(
+            prefix,
+            match,
+            lane_pattern
+        )
+    ) {
+
+        result.lane =
+            static_cast<unsigned int>(
+                std::stoul(match[1].str())
+            );
+    }
+
+    if (
+        std::regex_match(
+            suffix,
+            match,
+            chunk_pattern
+        )
+    ) {
+
+        result.chunk =
+            static_cast<unsigned int>(
+                std::stoul(match[1].str())
+            );
+    }
+
+    return result;
+}
+
+
+void discover_illumina(
+    InputManifest& manifest
+)
+{
+    const auto& settings =
+        manifest.discovery_settings;
+
+    const auto patterns =
+        settings.at("patterns");
+
+    const auto file_prefix =
+        settings.value(
+            "file_prefix",
+            std::string("Undetermined")
+        );
+
+    const bool recursive =
+        settings.value("recursive", false);
+
+    const auto lane_detection =
+        settings.value(
+            "lane_detection",
+            std::string("auto")
+        );
+
+    const auto lane_order =
+        settings.value(
+            "lane_order",
+            std::string("ascending")
+        );
+
+    if (lane_detection != "auto") {
+
+        throw std::runtime_error(
+            "Only automatic lane detection is "
+            "currently implemented"
+        );
+    }
+
+    if (
+        lane_order != "ascending"
+        && lane_order != "descending"
+    ) {
+
+        throw std::runtime_error(
+            "Unsupported lane ordering: " + lane_order
+        );
+    }
+
+    std::map<std::string, InputGroup> groups;
+
+    std::set<fs::path> seen;
+
+    for (
+        const auto& path
+        : list_files(
+            manifest.input_directory,
+            recursive
+        )
+    ) {
+
+        if (!is_fastq(path)) {
+            continue;
+        }
+
+        const auto filename =
+            path.filename().string();
+
+        if (
+            !file_prefix.empty()
+            && !filename.starts_with(file_prefix)
+        ) {
+
+            manifest.excluded_files.push_back({
+                path,
+                "file_prefix_mismatch"
+            });
+
+            continue;
+        }
+
+        std::vector<std::string> matching_streams;
+
+        for (
+            const auto& [stream, pattern]
+            : patterns.items()
+        ) {
+
+            if (
+                matches(
+                    pattern.get<std::string>(),
+                    filename
+                )
+            ) {
+                matching_streams.push_back(stream);
+            }
+        }
+
+        if (matching_streams.empty()) {
+
+            manifest.excluded_files.push_back({
+                path,
+                "no_matching_stream_pattern"
+            });
+
+            continue;
+        }
+
+        if (matching_streams.size() != 1) {
+
+            throw std::runtime_error(
+                "File matches multiple logical streams: "
+                + path.string()
+            );
+        }
+
+        const auto& stream =
+            matching_streams.front();
+
+        const auto identity =
+            identify_illumina_file(
+                path,
+                manifest.input_directory,
+                stream
+            );
+
+        auto& group = groups[identity.group];
+
+        group.id = identity.group;
+        group.lane = identity.lane;
+        group.chunk = identity.chunk;
+
+        if (
+            std::find(
+                manifest.required_streams.begin(),
+                manifest.required_streams.end(),
+                stream
+            ) == manifest.required_streams.end()
+        ) {
+
+            manifest.excluded_files.push_back({
+                path,
+                "stream_not_required"
+            });
+
+            continue;
+        }
+
+        for (const auto& file : group.files) {
+
+            if (file.stream.name == stream) {
+
+                throw std::runtime_error(
+                    "Duplicate stream "
+                    + stream
+                    + " in input group "
+                    + group.id
+                );
+            }
+        }
+
+        group.files.push_back(
+            make_file(
+                stream,
+                path,
+                InputRecordFormat::Fastq,
+                seen
+            )
+        );
+    }
+
+    for (auto& [id, group] : groups) {
+
+        // Check completeness and arrange files in
+        // the manifest's required logical stream order.
+
+        std::vector<DiscoveredFile> ordered;
+
+        for (
+            const auto& stream
+            : manifest.required_streams
+        ) {
+
+            const auto it = std::find_if(
+                group.files.begin(),
+                group.files.end(),
+                [&](const auto& file) {
+                    return file.stream.name == stream;
+                }
+            );
+
+            if (it == group.files.end()) {
+
+                throw std::runtime_error(
+                    "Missing required stream "
+                    + stream
+                    + " in input group "
+                    + id
+                );
+            }
+
+            ordered.push_back(*it);
+        }
+
+        group.files = std::move(ordered);
+
+        manifest.groups.push_back(
+            std::move(group)
+        );
+    }
+
+    std::sort(
+        manifest.groups.begin(),
+        manifest.groups.end(),
+        [&](const auto& a, const auto& b) {
+
+            if (a.lane.has_value() != b.lane.has_value()) {
+                return a.lane.has_value();
+            }
+
+            if (a.lane && b.lane && a.lane != b.lane) {
+
+                return lane_order == "descending"
+                    ? *a.lane > *b.lane
+                    : *a.lane < *b.lane;
+            }
+
+            if (a.chunk != b.chunk) {
+                return a.chunk < b.chunk;
+            }
+
+            return a.id < b.id;
+        }
+    );
+}
+
+
+void discover_ultima(
+    InputManifest& manifest
+)
+{
+    if (
+        manifest.required_streams.size() != 1
+        || manifest.required_streams.front() != "R1"
+    ) {
+
+        throw std::runtime_error(
+            "Current Ultima discovery requires "
+            "one logical R1 stream"
+        );
+    }
+
+    const auto& settings =
+        manifest.discovery_settings;
+
+    const auto patterns =
+        settings.at("patterns")
+            .get<std::vector<std::string>>();
+
+    const auto exclusions =
+        settings.value(
+            "exclude_patterns",
+            std::vector<std::string>{}
+        );
+
+    const bool recursive =
+        settings.value("recursive", true);
+
+    std::set<fs::path> seen;
+
+    for (
+        const auto& path
+        : list_files(
+            manifest.input_directory,
+            recursive
+        )
+    ) {
+
+        const auto filename =
+            path.filename().string();
+
+        const auto relative =
+            path.lexically_relative(
+                manifest.input_directory
+            ).string();
+
+        if (!matches_any(patterns, filename)) {
+            continue;
+        }
+
+        std::string exclusion;
+
+        for (const auto& pattern : exclusions) {
+
+            if (
+                matches(pattern, filename)
+                || matches(pattern, relative)
+            ) {
+
+                exclusion = pattern;
+                break;
+            }
+        }
+
+        if (!exclusion.empty()) {
+
+            manifest.excluded_files.push_back({
+                path,
+                "exclude_pattern:" + exclusion
+            });
+
+            continue;
+        }
+
+        if (path.extension() != ".cram") {
+
+            throw std::runtime_error(
+                "Ultima discovery currently requires "
+                "CRAM files: " + path.string()
+            );
+        }
+
+        InputGroup group;
+
+        group.id = relative;
+
+        group.files.push_back(
+            make_file(
+                "R1",
+                path,
+                InputRecordFormat::Alignment,
+                seen
+            )
+        );
+
+        manifest.groups.push_back(
+            std::move(group)
+        );
+    }
+}
+
+
+std::vector<std::string> required_streams(
+    const MergedRun& run
+)
+{
+    std::set<std::string> required;
+
+    for (const auto& mode : run.modes) {
+
+        const auto& cfg = mode.configuration;
+
+        if (cfg.contains("read_structure")) {
+
+            for (
+                const auto& [stream, definition]
+                : cfg.at("read_structure").items()
+            ) {
+                required.insert(stream);
+            }
+        }
+
+        const auto& input = cfg.at("input");
+
+        if (input.contains("required_streams")) {
+
+            for (
+                const auto& stream
+                : input.at("required_streams")
+            ) {
+                required.insert(
+                    stream.get<std::string>()
+                );
+            }
+        }
+    }
+
+    std::vector<std::string> result;
+
+    for (
+        const auto* name
+        : {"R1", "I1", "I2", "R2"}
+    ) {
+
+        if (required.erase(name)) {
+            result.emplace_back(name);
+        }
+    }
+
+    result.insert(
+        result.end(),
+        required.begin(),
+        required.end()
+    );
+
+    return result;
+}
+
+
+}  // anonymous namespace
+
+
+InputManifest discover_input(
+    const MergedRun& run
+)
+{
+    if (run.modes.empty()) {
+
+        throw std::runtime_error(
+            "No modes available for input discovery"
+        );
+    }
+
+    InputManifest result;
+
+    result.run = run.name;
+
+    const auto& first =
+        run.modes.front().configuration;
+
+    const auto paths =
+        resolve_run_paths(
+            first,
+            run.name,
+            run.installation_root
+        );
+
+    if (!fs::is_directory(paths.input_directory)) {
+
+        throw std::runtime_error(
+            "Input directory does not exist: "
+            + paths.input_directory.string()
+        );
+    }
+
+    result.input_directory =
+        fs::canonical(paths.input_directory);
+
+    result.output_directory =
+        fs::weakly_canonical(paths.output_directory);
+
+    // Reject identical paths and output directories
+    // nested within the sequencing input directory.
+
+    const auto output_relative =
+        result.output_directory.lexically_relative(
+            result.input_directory
+        );
+
+    if (
+        result.input_directory == result.output_directory
+        || (
+            !output_relative.empty()
+            && *output_relative.begin() != ".."
+        )
+    ) {
+
+        throw std::runtime_error(
+            "Output directory cannot be inside "
+            "the input directory"
+        );
+    }
+
+    result.platform =
+        first.at("input").at("platform")
+            .get<std::string>();
+
+    result.format =
+        first.at("input").at("format")
+            .get<std::string>();
+
+    if (
+        result.platform != "illumina"
+        && result.platform != "ultima"
+    ) {
+
+        throw std::runtime_error(
+            "Automatic discovery is not implemented "
+            "for platform: " + result.platform
+        );
+    }
+
+    result.discovery_settings =
+        first.at("input")
+            .at("discovery")
+            .at(result.platform);
+
+    // All selected modes must share compatible physical
+    // inputs and discovery settings.
+
+    for (const auto& mode : run.modes) {
+
+        const auto& cfg = mode.configuration;
+
+        const auto mode_paths =
+            resolve_run_paths(
+                cfg,
+                run.name,
+                run.installation_root
+            );
+
+        const auto& input = cfg.at("input");
+
+        if (
+            fs::weakly_canonical(
+                mode_paths.input_directory
+            ) != result.input_directory
+
+            || fs::weakly_canonical(
+                mode_paths.output_directory
+            ) != result.output_directory
+
+            || input.at("platform") != result.platform
+
+            || input.at("format") != result.format
+
+            || input.at("discovery")
+                .at(result.platform)
+                    != result.discovery_settings
+        ) {
+
+            throw std::runtime_error(
+                "Incompatible shared input settings "
+                "in mode " + mode.name
+            );
+        }
+    }
+
+    result.required_streams =
+        required_streams(run);
+
+    if (result.required_streams.empty()) {
+
+        throw std::runtime_error(
+            "No required input streams"
+        );
+    }
+
+    if (result.platform == "illumina") {
+
+        if (result.format != "fastq") {
+
+            throw std::runtime_error(
+                "Illumina discovery requires FASTQ format"
+            );
+        }
+
+        discover_illumina(result);
+
+    } else {
+
+        if (result.format != "cram") {
+
+            throw std::runtime_error(
+                "Ultima discovery requires CRAM format"
+            );
+        }
+
+        discover_ultima(result);
+    }
+
+    if (result.groups.empty()) {
+
+        throw std::runtime_error(
+            "No compatible sequencing files discovered in "
+            + result.input_directory.string()
+        );
+    }
+
+    return result;
+}
+
+
+nlohmann::json DiscoveredFile::summary() const
+{
+    return {
+
+        {"stream", stream.name},
+
+        {"path", stream.path.string()},
+
+        {"size_bytes", size_bytes}
+    };
+}
+
+
+nlohmann::json ExcludedFile::summary() const
+{
+    return {
+
+        {"path", path.string()},
+
+        {"reason", reason}
+    };
+}
+
+
+std::vector<InputStreamSpec>
+InputGroup::stream_specs() const
+{
+    std::vector<InputStreamSpec> result;
+
+    for (const auto& file : files) {
+        result.push_back(file.stream);
+    }
+
+    return result;
+}
+
+
+std::uint64_t InputGroup::total_bytes() const
+{
+    std::uint64_t result = 0;
+
+    for (const auto& file : files) {
+        result += file.size_bytes;
+    }
+
+    return result;
+}
+
+
+nlohmann::json InputGroup::summary() const
+{
+    Json streams = Json::object();
+
+    for (const auto& file : files) {
+
+        streams[file.stream.name] =
+            file.summary();
+    }
+
+    return {
+
+        {"id", id},
+
+        {"lane",
+            lane ? Json(*lane) : Json(nullptr)},
+
+        {"chunk",
+            chunk ? Json(*chunk) : Json(nullptr)},
+
+        {"streams", streams},
+
+        {"total_bytes", total_bytes()}
+    };
+}
+
+
+std::uint64_t InputManifest::total_bytes() const
+{
+    std::uint64_t result = 0;
+
+    for (const auto& group : groups) {
+        result += group.total_bytes();
+    }
+
+    return result;
+}
+
+
+std::size_t InputManifest::file_count() const
+{
+    std::size_t result = 0;
+
+    for (const auto& group : groups) {
+        result += group.files.size();
+    }
+
+    return result;
+}
+
+
+nlohmann::json InputManifest::summary() const
+{
+    Json input_groups = Json::array();
+
+    Json exclusions = Json::array();
+
+    for (const auto& group : groups) {
+        input_groups.push_back(group.summary());
+    }
+
+    for (const auto& file : excluded_files) {
+        exclusions.push_back(file.summary());
+    }
+
+    return {
+
+        {"manifest_schema_version", 1},
+
+        {"status", "discovered_not_preflighted"},
+
+        {"execution_ready", false},
+
+        {"run", run},
+
+        {"platform", platform},
+
+        {"format", format},
+
+        {"input_directory", input_directory.string()},
+
+        {"output_directory", output_directory.string()},
+
+        {"required_streams", required_streams},
+
+        {"discovery_settings", discovery_settings},
+
+        {"group_count", groups.size()},
+
+        {"file_count", file_count()},
+
+        {"total_bytes", total_bytes()},
+
+        {"excluded_file_count", excluded_files.size()},
+
+        {"excluded_files", exclusions},
+
+        {"input_groups", input_groups}
+    };
+}
+
+}  // namespace unidex

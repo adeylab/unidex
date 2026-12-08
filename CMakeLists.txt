@@ -63,6 +63,7 @@ add_library(
     src/input_inspection.cpp
     src/fastq_reader.cpp
     src/sequencing_bundle.cpp
+    src/input_discovery.cpp
 )
 
 target_include_directories(

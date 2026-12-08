@@ -5,6 +5,7 @@
 #include "unidex/configuration_validation.hpp"
 #include "unidex/read_architecture.hpp"
 #include "unidex/input_inspection.hpp"
+#include "unidex/input_discovery.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -89,6 +90,7 @@ int main(int argc, char** argv)
     bool resolve_config = false;
     bool validate_config = false;
     bool show_architecture = false;
+    bool discover_input = false;
     bool include_index_sequences = false;
 
     std::string mode_info;
@@ -147,6 +149,17 @@ int main(int argc, char** argv)
 
     architecture_option->excludes(show_config_option);
     architecture_option->excludes(validate_config_option);
+
+    auto* discovery_option = app.add_flag(
+        "--discover-input",
+        discover_input,
+        "Discover sequencing files and construct input manifest"
+    )->needs(run_config_option);
+
+    discovery_option->excludes(show_config_option);
+    discovery_option->excludes(resolve_config_option);
+    discovery_option->excludes(validate_config_option);
+    discovery_option->excludes(architecture_option);
 
     app.add_flag(
         "--include-index-sequences",
@@ -416,6 +429,7 @@ int main(int argc, char** argv)
                 && !resolve_config
                 && !validate_config
                 && !show_architecture
+                && !discover_input
             ) {
 
                 throw std::runtime_error(
@@ -440,7 +454,18 @@ int main(int argc, char** argv)
                     overrides
                 );
 
-            if (show_architecture) {
+            if (discover_input) {
+
+                const auto manifest =
+                    unidex::discover_input(merged);
+
+                std::cout
+                    << manifest.summary().dump(4)
+                    << '\n';
+
+                return EXIT_SUCCESS;
+
+            } else if (show_architecture) {
 
                 if (resolve_config) {
 
