@@ -3,6 +3,7 @@
 """Validate a UniDex JSON configuration against its structural schema."""
 
 import argparse
+from functools import lru_cache
 import json
 from pathlib import Path
 import sys
@@ -51,6 +52,7 @@ def read_json(path):
         )
 
 
+@lru_cache(maxsize=1)
 def load_schemas():
     schemas = {}
     resources = []
@@ -75,6 +77,7 @@ def load_schemas():
     return schemas, registry
 
 
+@lru_cache(maxsize=None)
 def get_validator(schema_type):
     schemas, registry = load_schemas()
 
