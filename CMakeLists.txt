@@ -69,6 +69,9 @@ add_library(
     src/fastq_writer.cpp
     src/alignment_writer.cpp
     src/unified_output_writer.cpp
+    src/nucleotide_encoding.cpp
+    src/barcode_distance.cpp
+    src/barcode_matcher.cpp
 )
 
 target_include_directories(
@@ -144,6 +147,7 @@ if(BUILD_TESTING)
         tests/unit/test_alignment_reader.cpp
         tests/unit/test_fastq_reader.cpp
         tests/unit/test_output_writers.cpp
+        tests/unit/test_barcode_matcher.cpp
     )
 
     target_link_libraries(
