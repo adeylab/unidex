@@ -1,0 +1,794 @@
+#include "unidex/joint_read_parser.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace unidex {
+
+namespace {
+
+struct ParseState {
+
+    std::size_t distance = 0;
+
+    std::vector<ParsedComponent> components;
+
+    bool barcode_ambiguous = false;
+
+    bool output_ambiguous = false;
+};
+
+
+using StateMap = std::map<
+    std::size_t,
+    ParseState
+>;
+
+
+ComponentEquivalence effective_equivalence(
+    const ReadComponent& component
+)
+{
+    if (
+        component.equivalence
+        != ComponentEquivalence::Automatic
+    ) {
+        return component.equivalence;
+    }
+
+    switch (component.type) {
+
+        case ReadComponentType::Umi:
+
+            return ComponentEquivalence::ObservedSequence;
+
+        case ReadComponentType::Insert:
+
+            return ComponentEquivalence::ObservedInterval;
+
+        default:
+
+            return ComponentEquivalence::Ignore;
+    }
+}
+
+
+bool different_barcode(
+    const ParsedComponent& a,
+    const ParsedComponent& b
+)
+{
+    if (
+        a.barcode.has_value()
+        != b.barcode.has_value()
+    ) {
+        return true;
+    }
+
+    if (!a.barcode) {
+        return false;
+    }
+
+    if (
+        !a.barcode->assigned()
+        || !b.barcode->assigned()
+    ) {
+        return true;
+    }
+
+    return a.barcode->barcode_index
+        != b.barcode->barcode_index;
+}
+
+
+bool different_output(
+    const ParsedComponent& a,
+    const ParsedComponent& b,
+    const ReadComponent& definition,
+    std::string_view read
+)
+{
+    switch (effective_equivalence(definition)) {
+
+        case ComponentEquivalence::Ignore:
+
+            return false;
+
+        case ComponentEquivalence::ObservedSequence:
+
+            return read.substr(a.begin, a.length())
+                != read.substr(b.begin, b.length());
+
+        case ComponentEquivalence::ObservedInterval:
+
+            return a.begin != b.begin
+                || a.end != b.end;
+
+        case ComponentEquivalence::Automatic:
+
+            break;
+    }
+
+    throw std::logic_error(
+        "Unresolved component equivalence policy"
+    );
+}
+
+
+// Merge two equally scoring prefixes.
+//
+// Both prefixes have the same future matching
+// opportunities. Preserve any meaningful ambiguity
+// while retaining one representative path.
+
+void merge_equal_states(
+    ParseState& retained,
+    const ParseState& incoming,
+    const std::vector<ReadComponent>& definitions,
+    std::string_view read
+)
+{
+    if (
+        retained.components.size()
+        != incoming.components.size()
+    ) {
+        throw std::logic_error(
+            "Cannot merge different parser layers"
+        );
+    }
+
+    retained.barcode_ambiguous |=
+        incoming.barcode_ambiguous;
+
+    retained.output_ambiguous |=
+        incoming.output_ambiguous;
+
+    for (
+        std::size_t i = 0;
+        i < retained.components.size();
+        ++i
+    ) {
+
+        const auto& a = retained.components[i];
+
+        const auto& b = incoming.components[i];
+
+        retained.barcode_ambiguous |=
+            different_barcode(a, b);
+
+        retained.output_ambiguous |=
+            different_output(
+                a, b, definitions.at(i), read
+            );
+    }
+}
+
+
+ParsedComponent make_component(
+    const ReadComponent& definition,
+    std::size_t begin,
+    std::size_t end,
+    std::size_t distance = 0
+)
+{
+    ParsedComponent result;
+
+    result.id = definition.id;
+
+    result.type = definition.type;
+
+    result.begin = begin;
+
+    result.end = end;
+
+    result.distance = distance;
+
+    return result;
+}
+
+
+std::vector<ParsedComponent> generate_candidates(
+    const ReadComponent& component,
+    std::string_view read,
+    std::size_t begin
+)
+{
+    if (begin > read.size()) {
+        throw std::logic_error(
+            "Parser position exceeds read length"
+        );
+    }
+
+    const auto available =
+        read.size() - begin;
+
+    std::vector<ParsedComponent> result;
+
+    switch (component.type) {
+
+        case ReadComponentType::Barcode:
+
+            for (
+                const auto length
+                : component.observed_lengths
+            ) {
+
+                if (length > available) {
+                    continue;
+                }
+
+                const auto match =
+                    component.barcode_matcher->match(
+                        read.substr(begin, length)
+                    );
+
+                if (
+                    !match.assigned()
+                    && match.status
+                        != BarcodeMatchStatus::Ambiguous
+                ) {
+                    continue;
+                }
+
+                auto parsed = make_component(
+                    component,
+                    begin,
+                    begin + length,
+                    *match.distance
+                );
+
+                parsed.barcode = match;
+
+                result.push_back(
+                    std::move(parsed)
+                );
+            }
+
+            break;
+
+
+        case ReadComponentType::Adapter:
+
+            for (
+                const auto& match
+                : component.adapter_matcher->match_at(
+                    read, begin
+                )
+            ) {
+
+                auto parsed = make_component(
+                    component,
+                    match.begin,
+                    match.end,
+                    match.distance
+                );
+
+                parsed.adapter = match;
+
+                result.push_back(
+                    std::move(parsed)
+                );
+            }
+
+            break;
+
+
+        case ReadComponentType::Umi:
+        case ReadComponentType::Discard:
+
+            if (
+                component.fixed_length <= available
+            ) {
+
+                result.push_back(
+                    make_component(
+                        component,
+                        begin,
+                        begin + component.fixed_length
+                    )
+                );
+            }
+
+            break;
+
+
+        case ReadComponentType::Insert:
+
+            if (
+                available >= component.minimum_length
+            ) {
+
+                result.push_back(
+                    make_component(
+                        component,
+                        begin,
+                        read.size()
+                    )
+                );
+            }
+
+            break;
+    }
+
+    return result;
+}
+
+
+void validate_components(
+    std::vector<ReadComponent>& components
+)
+{
+    if (components.empty()) {
+
+        throw std::invalid_argument(
+            "Read architecture cannot be empty"
+        );
+    }
+
+    std::set<std::string> ids;
+
+    for (
+        std::size_t i = 0;
+        i < components.size();
+        ++i
+    ) {
+
+        auto& component = components[i];
+
+        if (
+            component.id.empty()
+            || !ids.insert(component.id).second
+        ) {
+
+            throw std::invalid_argument(
+                "Empty or duplicate component ID"
+            );
+        }
+
+        if (
+            component.type != ReadComponentType::Barcode
+            && component.barcode_matcher
+        ) {
+
+            throw std::invalid_argument(
+                "Unexpected barcode matcher: "
+                + component.id
+            );
+        }
+
+        if (
+            component.type != ReadComponentType::Adapter
+            && component.adapter_matcher
+        ) {
+
+            throw std::invalid_argument(
+                "Unexpected adapter matcher: "
+                + component.id
+            );
+        }
+
+        switch (component.type) {
+
+            case ReadComponentType::Barcode:
+
+                if (
+                    !component.barcode_matcher
+                    || component.observed_lengths.empty()
+                ) {
+
+                    throw std::invalid_argument(
+                        "Barcode component lacks matcher "
+                        "or observed lengths: "
+                        + component.id
+                    );
+                }
+
+                std::sort(
+                    component.observed_lengths.begin(),
+                    component.observed_lengths.end()
+                );
+
+                if (
+                    component.observed_lengths.front() == 0
+                ) {
+
+                    throw std::invalid_argument(
+                        "Zero-length barcode observation"
+                    );
+                }
+
+                component.observed_lengths.erase(
+                    std::unique(
+                        component.observed_lengths.begin(),
+                        component.observed_lengths.end()
+                    ),
+                    component.observed_lengths.end()
+                );
+
+                break;
+
+
+            case ReadComponentType::Adapter:
+
+                if (!component.adapter_matcher) {
+
+                    throw std::invalid_argument(
+                        "Adapter component lacks matcher: "
+                        + component.id
+                    );
+                }
+
+                // Required structural adapters must
+                // align to a complete reference adapter.
+
+                if (
+                    component.adapter_matcher->options()
+                        .allow_terminal_partial
+                ) {
+
+                    throw std::invalid_argument(
+                        "Partial alignment is not permitted "
+                        "for a required structural adapter: "
+                        + component.id
+                    );
+                }
+
+                break;
+
+
+            case ReadComponentType::Umi:
+            case ReadComponentType::Discard:
+
+                if (component.fixed_length == 0) {
+
+                    throw std::invalid_argument(
+                        "Fixed component length must "
+                        "be positive: " + component.id
+                    );
+                }
+
+                break;
+
+
+            case ReadComponentType::Insert:
+
+                if (i + 1 != components.size()) {
+
+                    throw std::invalid_argument(
+                        "Remaining-read insert must be "
+                        "the final component"
+                    );
+                }
+
+                break;
+        }
+    }
+}
+
+} // anonymous namespace
+
+
+JointReadParser::JointReadParser(
+    std::vector<ReadComponent> components,
+    const JointParserOptions& options
+)
+    : components_(std::move(components)),
+      options_(options)
+{
+    if (
+        options_.maximum_candidate_extensions == 0
+    ) {
+
+        throw std::invalid_argument(
+            "Candidate extension limit must be positive"
+        );
+    }
+
+    validate_components(components_);
+}
+
+
+ReadParseResult JointReadParser::parse(
+    std::string_view read,
+    std::size_t start
+) const
+{
+    if (start > read.size()) {
+
+        throw std::out_of_range(
+            "Parser start exceeds read length"
+        );
+    }
+
+    ReadParseResult result;
+
+    StateMap states;
+
+    states.emplace(start, ParseState{});
+
+    result.maximum_active_states = 1;
+
+    for (const auto& definition : components_) {
+
+        StateMap next;
+
+        for (
+            const auto& [position, state]
+            : states
+        ) {
+
+            const auto candidates =
+                generate_candidates(
+                    definition,
+                    read,
+                    position
+                );
+
+            for (const auto& component : candidates) {
+
+                if (
+                    result.candidate_extensions
+                    >= options_.maximum_candidate_extensions
+                ) {
+
+                    result.status =
+                        ReadParseStatus::ComplexityLimit;
+
+                    result.failed_component =
+                        definition.id;
+
+                    return result;
+                }
+
+                ++result.candidate_extensions;
+
+                if (
+                    component.distance
+                    > std::numeric_limits<std::size_t>::max()
+                        - state.distance
+                ) {
+
+                    throw std::overflow_error(
+                        "Architecture score overflow"
+                    );
+                }
+
+                const auto score =
+                    state.distance + component.distance;
+
+                auto existing =
+                    next.find(component.end);
+
+                // Identical observed position and
+                // remaining architecture: the higher
+                // scoring prefix can never win.
+
+                if (
+                    existing != next.end()
+                    && score > existing->second.distance
+                ) {
+
+                    ++result.dominated_extensions;
+
+                    continue;
+                }
+
+                ParseState candidate = state;
+
+                candidate.distance = score;
+
+                candidate.components.push_back(
+                    component
+                );
+
+                if (
+                    component.barcode
+                    && component.barcode->status
+                        == BarcodeMatchStatus::Ambiguous
+                ) {
+
+                    candidate.barcode_ambiguous = true;
+                }
+
+                if (existing == next.end()) {
+
+                    next.emplace(
+                        component.end,
+                        std::move(candidate)
+                    );
+
+                } else if (
+                    score < existing->second.distance
+                ) {
+
+                    // The previous state, including its
+                    // ambiguity, has been superseded.
+
+                    existing->second =
+                        std::move(candidate);
+
+                    ++result.dominated_extensions;
+
+                } else {
+
+                    const bool had_ambiguity =
+                        existing->second.barcode_ambiguous
+                        || existing->second.output_ambiguous;
+
+                    merge_equal_states(
+                        existing->second,
+                        candidate,
+                        components_,
+                        read
+                    );
+
+                    if (
+                        !had_ambiguity
+                        && !existing->second.barcode_ambiguous
+                        && !existing->second.output_ambiguous
+                    ) {
+
+                        ++result.equivalent_extensions;
+                    }
+                }
+            }
+        }
+
+        if (next.empty()) {
+
+            result.failed_component =
+                definition.id;
+
+            return result;
+        }
+
+        result.maximum_active_states =
+            std::max(
+                result.maximum_active_states,
+                next.size()
+            );
+
+        states.swap(next);
+    }
+
+    // Consider only complete prescribed architectures.
+
+    std::optional<ParseState> best;
+
+    for (const auto& [position, state] : states) {
+
+        if (
+            options_.require_complete_consumption
+            && position != read.size()
+        ) {
+
+            continue;
+        }
+
+        if (
+            !best
+            || state.distance < best->distance
+        ) {
+
+            best = state;
+
+            result.optimal_endpoint_count = 1;
+
+        } else if (
+            state.distance == best->distance
+        ) {
+
+            ++result.optimal_endpoint_count;
+
+            merge_equal_states(
+                *best,
+                state,
+                components_,
+                read
+            );
+        }
+    }
+
+    if (!best) {
+
+        result.failed_component =
+            "complete_consumption";
+
+        return result;
+    }
+
+    result.total_distance =
+        best->distance;
+
+    // Never resolve meaningful ties by registry
+    // ordering or iteration ordering.
+
+    if (best->barcode_ambiguous) {
+
+        result.status =
+            ReadParseStatus::AmbiguousBarcode;
+
+        return result;
+    }
+
+    if (best->output_ambiguous) {
+
+        result.status =
+            ReadParseStatus::AmbiguousBoundary;
+
+        return result;
+    }
+
+    result.status =
+        ReadParseStatus::Assigned;
+
+    result.components =
+        std::move(best->components);
+
+    return result;
+}
+
+
+const std::vector<ReadComponent>&
+JointReadParser::components() const noexcept
+{
+    return components_;
+}
+
+
+const char* read_parse_status_name(
+    ReadParseStatus status
+) noexcept
+{
+    switch (status) {
+
+        case ReadParseStatus::Assigned:
+            return "assigned";
+
+        case ReadParseStatus::NoValidArchitecture:
+            return "no_valid_architecture";
+
+        case ReadParseStatus::AmbiguousBarcode:
+            return "ambiguous_barcode";
+
+        case ReadParseStatus::AmbiguousBoundary:
+            return "ambiguous_boundary";
+
+        case ReadParseStatus::ComplexityLimit:
+            return "complexity_limit";
+    }
+
+    return "unknown";
+}
+
+
+const char* read_component_type_name(
+    ReadComponentType type
+) noexcept
+{
+    switch (type) {
+
+        case ReadComponentType::Barcode:
+            return "barcode";
+
+        case ReadComponentType::Adapter:
+            return "adapter";
+
+        case ReadComponentType::Umi:
+            return "umi";
+
+        case ReadComponentType::Discard:
+            return "discard";
+
+        case ReadComponentType::Insert:
+            return "insert";
+    }
+
+    return "unknown";
+}
+
+} // namespace unidex
