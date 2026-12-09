@@ -77,3 +77,53 @@ Empirical error recovery and misassignment benchmarking.
 
 Joint adapter and barcode boundary inference.
 
+
+## Precomputed correction backends
+
+Correction neighborhoods are generated directly using
+packed nucleotide representations.
+
+Breadth-first expansion ensures that every distinct
+observation appears once per reference barcode at its
+minimum distance.
+
+The initial implementation supports radius zero through
+two for exact, Hamming and Levenshtein edit matching.
+
+Sparse lookup stores packed observation keys in a hash
+table.
+
+Dense lookup stores entries in separate direct-address
+arrays for each supported observation length.
+
+Both backends use the same eight-byte lookup value,
+containing the barcode index, candidate count and
+minimum distance.
+
+A closer candidate replaces a more distant candidate.
+
+Equally close distinct candidates increase the ambiguity
+count.
+
+Lookup generation order does not determine assignment.
+
+Empty observations remain invalid.
+
+Nonpackable observations use the direct matcher to
+preserve consistent N and invalid-character behavior.
+
+Dense allocations are checked against a configurable
+memory limit before allocation.
+
+Precomputed reference sequences must contain only
+ACGT and must fit within the packed representation.
+
+Unsupported precomputation configurations are rejected
+by the explicit backend constructor. Automatic backend
+selection and fallback will be implemented separately.
+
+Correctness validation includes exhaustive short-sequence
+comparisons against the direct matcher and comparison of
+real registry neighborhood counts against an independent
+Python implementation.
+
