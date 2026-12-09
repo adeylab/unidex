@@ -1,3 +1,4 @@
+#include "unidex/profiling.hpp"
 #include "unidex/assay_compiler.hpp"
 #include "unidex/alignment_reader.hpp"
 #include "unidex/configuration.hpp"
@@ -281,6 +282,8 @@ int main(int argc, char** argv)
             }
         }
 
+        Counts exact_fast_path_streams;
+
         Counts input_status;
 
         Counts assay_status;
@@ -343,6 +346,8 @@ int main(int argc, char** argv)
         double assay_seconds = 0;
 
         double aggregation_seconds = 0;
+
+        reset_profile_counters();
 
         const auto processing_start =
             Clock::now();
@@ -534,6 +539,11 @@ int main(int argc, char** argv)
                 const auto& [stream, parsed]
                 : result.stream_results
             ) {
+
+                if (parsed.used_exact_fast_path) {
+
+                    ++exact_fast_path_streams[stream];
+                }
 
                 ++candidate_extensions[
                     parsed.candidate_extensions
@@ -814,6 +824,10 @@ int main(int argc, char** argv)
 
             {"input_status", input_status},
 
+            {"exact_fast_path_streams",
+                exact_fast_path_streams},
+
+
             {"assay_status", assay_status},
 
             {"failure_locations", failure_locations},
@@ -867,6 +881,8 @@ int main(int argc, char** argv)
                     physical_records / total_seconds}
             }}
         };
+
+        report["profiling"] = profile_summary();
 
         report["assigned_fraction_physical"] =
             physical_records

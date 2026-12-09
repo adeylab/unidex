@@ -1,3 +1,4 @@
+#include "unidex/profiling.hpp"
 #include "unidex/joint_read_parser.hpp"
 
 #include <algorithm>
@@ -197,6 +198,8 @@ std::vector<ParsedComponent> generate_candidates(
     std::size_t begin
 )
 {
+    UNIDEX_PROFILE_SCOPE(CandidateGeneration);
+
     if (begin > read.size()) {
         throw std::logic_error(
             "Parser position exceeds read length"
@@ -492,11 +495,13 @@ JointReadParser::JointReadParser(
 }
 
 
-ReadParseResult JointReadParser::parse(
+ReadParseResult JointReadParser::parse_full(
     std::string_view read,
     std::size_t start
 ) const
 {
+    
+
     if (start > read.size()) {
 
         throw std::out_of_range(

@@ -1,3 +1,5 @@
+#include "unidex/adapter_search_candidates.hpp"
+#include "unidex/profiling.hpp"
 #include "unidex/read_trimmer.hpp"
 
 #include <algorithm>
@@ -120,12 +122,24 @@ DistalChoice choose_distal_adapter(
     const AdapterMatcher& matcher
 )
 {
+    UNIDEX_PROFILE_SCOPE(DistalTrimming);
+
     DistalChoice result;
 
     // Search until the first overlapping region
     // of qualifying adapter matches has been evaluated.
 
     std::optional<std::size_t> region_end;
+
+
+    // Lossless full-reference candidate filter.
+    // Terminal partial candidates remain enabled.
+
+    const auto candidate_starts =
+        adapter_search_candidates(
+            sequence,
+            matcher
+        );
 
     for (
         std::size_t position = 0;
@@ -138,6 +152,10 @@ DistalChoice choose_distal_adapter(
             && position >= *region_end
         ) {
             break;
+        }
+
+        if (!candidate_starts[position]) {
+            continue;
         }
 
         const auto matches =
@@ -306,6 +324,8 @@ bool trim_residual(
     bool five_prime
 )
 {
+    UNIDEX_PROFILE_SCOPE(ResidualTrimming);
+
     if (options.sequences.empty()) {
         return true;
     }
@@ -379,6 +399,8 @@ void trim_internal_adapters(
     const ReadTrimOptions& options
 )
 {
+    UNIDEX_PROFILE_SCOPE(InternalTrimming);
+
     if (options.internal_adapters.empty()) {
         return;
     }
@@ -394,6 +416,86 @@ void trim_internal_adapters(
             interval.begin,
             interval.length()
         );
+
+
+    // Optimized exact internal adapter search.
+    //
+    // Searching each full reference and taking the
+    // earliest occurrence is equivalent to scanning
+    // every position for an exact adapter match.
+
+    const bool all_exact = std::all_of(
+
+        options.internal_adapters.begin(),
+
+        options.internal_adapters.end(),
+
+        [](const auto& matcher) {
+
+            const auto& settings = matcher->options();
+
+            return
+                settings.metric == BarcodeDistanceMetric::Exact
+                && settings.maximum_distance == 0
+                && !settings.allow_terminal_partial;
+        }
+    );
+
+    if (all_exact) {
+
+        std::size_t earliest =
+            std::string_view::npos;
+
+        for (
+            const auto& matcher
+            : options.internal_adapters
+        ) {
+
+            for (
+                std::size_t i = 0;
+                i < matcher->size();
+                ++i
+            ) {
+
+                const auto& reference =
+                    matcher->sequence(i);
+
+                const auto position =
+                    observed.find(reference);
+
+                if (position < earliest) {
+
+                    earliest = position;
+                }
+
+                if (earliest == 0) {
+                    break;
+                }
+            }
+
+            if (earliest == 0) {
+                break;
+            }
+        }
+
+        if (earliest != std::string_view::npos) {
+
+            apply_trim(
+                result,
+                "internal_adapter",
+                {
+                    interval.begin,
+                    interval.begin + earliest
+                },
+                std::size_t{0}
+            );
+        }
+
+        return;
+    }
+
+    // Approximate matching retains the generic
+    // position-by-position implementation.
 
     // Explicit truncate_at_first_match semantics.
 
@@ -473,6 +575,8 @@ bool trim_quality(
     const QualityTrimOptions& options
 )
 {
+    UNIDEX_PROFILE_SCOPE(QualityTrimming);
+
     if (!options.enabled) {
         return true;
     }
@@ -627,6 +731,8 @@ ReadTrimResult ReadTrimmer::trim(
     ReadInterval interval
 ) const
 {
+    UNIDEX_PROFILE_SCOPE(TrimmingTotal);
+
     validate_interval(
         interval,
         record.sequence.size()
@@ -827,6 +933,8 @@ SequencingRecord extract_trimmed_record(
     const ReadTrimResult& result
 )
 {
+    UNIDEX_PROFILE_SCOPE(RecordExtraction);
+
     if (!result.passed()) {
 
         throw std::invalid_argument(

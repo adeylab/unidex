@@ -109,6 +109,9 @@ enum class ReadParseStatus {
 
 struct ReadParseResult {
 
+    bool used_exact_fast_path = false;
+
+
     ReadParseStatus status =
         ReadParseStatus::NoValidArchitecture;
 
@@ -156,7 +159,16 @@ class JointReadParser {
 
 public:
 
-    explicit JointReadParser(
+    
+    // Full dynamic programming implementation.
+    // Retained for regression testing and fallback.
+
+    ReadParseResult parse_full(
+        std::string_view read,
+        std::size_t start = 0
+    ) const;
+
+explicit JointReadParser(
         std::vector<ReadComponent> components,
         const JointParserOptions& options = {}
     );

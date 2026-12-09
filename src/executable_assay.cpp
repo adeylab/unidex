@@ -1,3 +1,4 @@
+#include "unidex/profiling.hpp"
 #include "unidex/executable_assay.hpp"
 
 #include <algorithm>
@@ -330,6 +331,8 @@ AssayResult ExecutableAssay::process(
     const SequencingBundle& bundle
 ) const
 {
+    UNIDEX_PROFILE_SCOPE(AssayTotal);
+
     AssayResult result;
 
     result.ordinal = bundle.ordinal;

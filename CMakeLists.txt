@@ -76,7 +76,9 @@ add_library(
     src/precomputed_barcode_matcher.cpp
     src/adaptive_barcode_matcher.cpp
     src/adapter_matcher.cpp
+    src/adapter_matcher_optimized.cpp
     src/joint_read_parser.cpp
+    src/joint_read_parser_fast.cpp
     src/read_trimmer.cpp
     src/executable_assay.cpp
     src/assay_compiler.cpp
@@ -159,8 +161,13 @@ if(BUILD_TESTING)
         tests/unit/test_precomputed_barcode_matcher.cpp
         tests/unit/test_adaptive_barcode_matcher.cpp
         tests/unit/test_adapter_matcher.cpp
+        tests/unit/test_adapter_search_candidates.cpp
+        tests/unit/test_optimized_adapter_matcher.cpp
+        tests/unit/test_bit_edit_distance.cpp
         tests/unit/test_joint_read_parser.cpp
+        tests/unit/test_exact_architecture.cpp
         tests/unit/test_read_trimmer.cpp
+        tests/unit/test_exact_internal_search.cpp
         tests/unit/test_executable_assay.cpp
     )
 
@@ -250,3 +257,20 @@ target_link_libraries(
     unidex_demultiplex_cram_pilot
     PRIVATE unidex_core
 )
+
+
+# Optional application-level profiling.
+
+option(UNIDEX_ENABLE_PROFILING
+    "Enable thread-local application profiling"
+    OFF
+)
+
+if(UNIDEX_ENABLE_PROFILING)
+
+    target_compile_definitions(
+        unidex_core
+        PUBLIC UNIDEX_ENABLE_PROFILING=1
+    )
+
+endif()

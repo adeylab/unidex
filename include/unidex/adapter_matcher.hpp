@@ -1,5 +1,9 @@
 #pragma once
 
+#include <optional>
+
+#include "unidex/bit_edit_distance.hpp"
+
 #include "unidex/barcode_distance.hpp"
 
 #include <cstddef>
@@ -65,7 +69,16 @@ class AdapterMatcher {
 
 public:
 
-    explicit AdapterMatcher(
+    
+    // Retained scalar implementation for validation
+    // and unsupported optimized matching cases.
+
+    std::vector<AdapterMatch> match_at_scalar(
+        std::string_view read,
+        std::size_t begin
+    ) const;
+
+explicit AdapterMatcher(
         std::vector<std::string> sequences,
         const AdapterMatcherOptions& options = {}
     );
@@ -98,7 +111,12 @@ public:
 
 private:
 
-    std::vector<std::string> sequences_;
+    
+    // Immutable precomputed reference masks.
+    std::vector<std::optional<BitEditPattern>>
+        bit_patterns_;
+
+std::vector<std::string> sequences_;
 
     AdapterMatcherOptions options_;
 };

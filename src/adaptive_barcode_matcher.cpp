@@ -1,3 +1,4 @@
+#include "unidex/profiling.hpp"
 #include "unidex/adaptive_barcode_matcher.hpp"
 
 #include <algorithm>
@@ -387,6 +388,8 @@ BarcodeMatch AdaptiveBarcodeMatcher::match(
     std::string_view observation
 ) const
 {
+    UNIDEX_PROFILE_SCOPE(BarcodeMatching);
+
     return direct_
         ? direct_->match(observation)
         : precomputed_->match(observation);

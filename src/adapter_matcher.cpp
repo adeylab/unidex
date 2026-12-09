@@ -1,3 +1,4 @@
+#include "unidex/profiling.hpp"
 #include "unidex/adapter_matcher.hpp"
 
 #include <algorithm>
@@ -83,14 +84,41 @@ AdapterMatcher::AdapterMatcher(
             );
         }
     }
+
+    // Precompute immutable masks after validating
+    // and materializing the adapter references.
+
+    bit_patterns_.reserve(size());
+
+    for (std::size_t i = 0; i < size(); ++i) {
+
+        const auto& reference = sequence(i);
+
+        if (
+            this->options().metric == BarcodeDistanceMetric::Edit
+            && reference.size() <= 64
+        ) {
+
+            bit_patterns_.emplace_back(
+                std::in_place,
+                reference
+            );
+
+        } else {
+
+            bit_patterns_.emplace_back(std::nullopt);
+        }
+    }
 }
 
 
-std::vector<AdapterMatch> AdapterMatcher::match_at(
+std::vector<AdapterMatch> AdapterMatcher::match_at_scalar(
     std::string_view read,
     std::size_t begin
 ) const
 {
+    
+
     if (begin > read.size()) {
 
         throw std::out_of_range(
