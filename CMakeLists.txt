@@ -64,8 +64,16 @@ add_library(
     src/fastq_reader.cpp
     src/sequencing_bundle.cpp
     src/input_discovery.cpp
+    src/ultima_discovery.cpp
     src/input_preflight.cpp
     src/output_record.cpp
+    src/barcode_representation.cpp
+    src/output_assembler.cpp
+    src/partition_router.cpp
+    src/partition_writer.cpp
+    src/partition_manager.cpp
+    src/output_compiler.cpp
+    src/output_validation.cpp
     src/fastq_writer.cpp
     src/alignment_writer.cpp
     src/unified_output_writer.cpp
@@ -157,6 +165,11 @@ if(BUILD_TESTING)
         tests/unit/test_alignment_reader.cpp
         tests/unit/test_fastq_reader.cpp
         tests/unit/test_output_writers.cpp
+        tests/unit/test_barcode_representation.cpp
+        tests/unit/test_output_assembler.cpp
+        tests/unit/test_partition_router.cpp
+        tests/unit/test_partition_manager.cpp
+        tests/unit/test_output_compiler.cpp
         tests/unit/test_barcode_matcher.cpp
         tests/unit/test_precomputed_barcode_matcher.cpp
         tests/unit/test_adaptive_barcode_matcher.cpp
@@ -274,3 +287,13 @@ if(UNIDEX_ENABLE_PROFILING)
     )
 
 endif()
+
+
+add_executable(unidex_generic_output_cram_pilot
+    benchmarks/generic_output_cram_pilot.cpp
+)
+
+target_link_libraries(
+    unidex_generic_output_cram_pilot
+    PRIVATE unidex_core
+)

@@ -26,7 +26,7 @@ std::optional<ParsedComponent> exact_component(
     const auto remaining =
         read.size() - position;
 
-    ParsedComponent parsed;
+    ParsedComponent parsed{};
 
     parsed.id = component.id;
 
@@ -246,6 +246,23 @@ ReadParseResult JointReadParser::parse(
     ) {
 
         return parse_full(read, start);
+    }
+
+    // The exact component parser currently enumerates
+    // full-length adapter matches only. Architectures
+    // permitting terminal partial structural adapters
+    // must use the complete parser.
+    for (const auto& component : components_) {
+
+        if (
+            component.type == ReadComponentType::Adapter
+            && component.adapter_matcher
+            && component.adapter_matcher
+                ->options().allow_terminal_partial
+        ) {
+
+            return parse_full(read, start);
+        }
     }
 
     std::vector<ParsedComponent> exact_path;

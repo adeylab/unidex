@@ -41,6 +41,9 @@ struct InputGroup {
 
     std::vector<DiscoveredFile> files;
 
+    // Run-specific PCR identity and vendor metrics.
+    nlohmann::json ultima_metadata = nullptr;
+
     std::vector<InputStreamSpec> stream_specs() const;
 
     std::uint64_t total_bytes() const;
@@ -68,6 +71,8 @@ struct InputManifest {
     std::vector<ExcludedFile> excluded_files;
 
     nlohmann::json discovery_settings;
+
+    nlohmann::json ultima_discovery = nullptr;
 
     std::uint64_t total_bytes() const;
 

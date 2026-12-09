@@ -400,6 +400,37 @@ Json inspect_group(
                 header_groups.end()
             );
 
+            std::optional<std::string> expected_rg;
+
+            if (
+                group.ultima_metadata.is_object()
+                && group.ultima_metadata.contains(
+                    "observed_ultima_id"
+                )
+                && group.ultima_metadata.at(
+                    "observed_ultima_id"
+                ).is_string()
+            ) {
+
+                expected_rg =
+                    group.ultima_metadata.at(
+                        "observed_ultima_id"
+                    ).get<std::string>();
+
+                result["expected_read_group"] =
+                    *expected_rg;
+
+                if (!declared.contains(*expected_rg)) {
+
+                    result["errors"].push_back(
+
+                        "Expected Ultima RG absent "
+                        "from header: "
+                        + *expected_rg
+                    );
+                }
+            }
+
             StreamStatistics stats;
 
             StreamStatistics eligible_stats;
@@ -460,6 +491,34 @@ Json inspect_group(
 
             result["alignment_filtered_records"] =
                 filtered_records;
+
+            if (expected_rg) {
+
+                if (eligible_stats.missing_rg) {
+
+                    result["errors"].push_back(
+                        "Eligible Ultima records "
+                        "lack expected RG tags"
+                    );
+                }
+
+                for (
+                    const auto& [rg, n]
+                    : eligible_stats.rg_counts
+                ) {
+
+                    if (rg != *expected_rg) {
+
+                        result["errors"].push_back(
+
+                            "Observed Ultima RG "
+                            + rg
+                            + " differs from expected "
+                            + *expected_rg
+                        );
+                    }
+                }
+            }
 
             if (policy.require_rg && eligible_stats.missing_rg) {
 
@@ -554,6 +613,74 @@ Json inspect_group(
             result["warnings"].push_back(
                 "No sequencing records observed"
             );
+        }
+
+        // Compare physical and vendor record counts
+        // whenever this preflight reaches EOF.
+
+        if (group.ultima_metadata.is_object()) {
+
+            const auto vendor_reads =
+                group.ultima_metadata.value(
+                    "vendor_total_reads",
+                    Json(nullptr)
+                );
+
+            result["vendor_total_reads"] =
+                vendor_reads;
+
+            const auto sampled =
+                result.at("sampled_bundles")
+                    .get<std::uint64_t>();
+
+            const bool eof =
+                result.at("reached_eof")
+                    .get<bool>();
+
+            if (vendor_reads.is_null()) {
+
+                result["read_count_validation"] =
+                    "vendor_count_unavailable";
+
+            } else {
+
+                const auto expected =
+                    vendor_reads.get<std::uint64_t>();
+
+                if (eof) {
+
+                    if (sampled == expected) {
+
+                        result["read_count_validation"] =
+                            "exact_match";
+
+                    } else {
+
+                        result["read_count_validation"] =
+                            "mismatch";
+
+                        result["errors"].push_back(
+                            "Physical CRAM record count "
+                            "differs from vendor total_reads"
+                        );
+                    }
+
+                } else if (sampled > expected) {
+
+                    result["read_count_validation"] =
+                        "mismatch";
+
+                    result["errors"].push_back(
+                        "Sampled records already exceed "
+                        "vendor total_reads"
+                    );
+
+                } else {
+
+                    result["read_count_validation"] =
+                        "sample_only";
+                }
+            }
         }
 
     } catch (const std::exception& error) {

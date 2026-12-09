@@ -78,14 +78,66 @@ struct RawIndexEntry {
 };
 
 
-std::vector<RawIndexEntry> read_index_file(
-    const fs::path& path,
-    const std::string& source
+
+std::vector<std::string> split_index_fields(
+    const std::string& line
 )
 {
+    std::vector<std::string> fields;
+
+    std::size_t start = 0;
+
+    while (true) {
+
+        const auto end =
+            line.find('\t', start);
+
+        if (end == std::string::npos) {
+
+            fields.push_back(
+                trim(line.substr(start))
+            );
+
+            break;
+        }
+
+        fields.push_back(
+            trim(
+                line.substr(
+                    start,
+                    end - start
+                )
+            )
+        );
+
+        start = end + 1;
+    }
+
+    return fields;
+}
+
+
+std::vector<RawIndexEntry> read_index_file(
+    const fs::path& path,
+    const std::string& source,
+    const IndexColumnNames& columns
+)
+{
+    if (
+        columns.id.empty()
+        || columns.sequence.empty()
+        || columns.id == columns.sequence
+    ) {
+
+        throw std::invalid_argument(
+            "Invalid index column names"
+        );
+    }
+
     std::ifstream input(path);
 
     if (!input) {
+
         throw std::runtime_error(
             "Cannot open index file: "
             + path.string()
@@ -94,11 +146,15 @@ std::vector<RawIndexEntry> read_index_file(
 
     std::vector<RawIndexEntry> entries;
 
-    std::string line;
-    std::size_t line_number = 0;
+    std::vector<std::string> headers;
 
-    // A file must consistently use either one or two columns.
-    std::optional<std::size_t> expected_columns;
+    std::optional<std::size_t> id_column;
+
+    std::optional<std::size_t> sequence_column;
+
+    std::string line;
+
+    std::size_t line_number = 0;
 
     while (std::getline(input, line)) {
 
@@ -108,51 +164,85 @@ std::vector<RawIndexEntry> read_index_file(
             line_number == 1
             && line.starts_with("\xEF\xBB\xBF")
         ) {
+
             line.erase(0, 3);
         }
 
-        line = trim(line);
+        const auto cleaned = trim(line);
 
         if (
-            line.empty()
-            || line.starts_with('#')
+            cleaned.empty()
+            || cleaned.starts_with('#')
         ) {
+
             continue;
         }
 
-        std::istringstream stream(line);
-
-        std::vector<std::string> fields;
-
-        std::string field;
-
-        while (stream >> field) {
-            fields.push_back(field);
-        }
+        const auto fields =
+            split_index_fields(line);
 
         const auto location =
             path.string()
             + ":"
             + std::to_string(line_number);
 
-        if (
-            fields.size() != 1
-            && fields.size() != 2
-        ) {
-            throw std::runtime_error(
-                location
-                + ": expected sequence or ID/sequence"
-            );
+        if (headers.empty()) {
+
+            headers = fields;
+
+            std::set<std::string> seen;
+
+            for (
+                std::size_t i = 0;
+                i < headers.size();
+                ++i
+            ) {
+
+                const auto& header = headers[i];
+
+                if (!valid_identifier(header)) {
+
+                    throw std::runtime_error(
+                        location
+                        + ": invalid index column name: "
+                        + header
+                    );
+                }
+
+                if (!seen.insert(header).second) {
+
+                    throw std::runtime_error(
+                        location
+                        + ": duplicate index column: "
+                        + header
+                    );
+                }
+
+                if (header == columns.id) {
+
+                    id_column = i;
+                }
+
+                if (header == columns.sequence) {
+
+                    sequence_column = i;
+                }
+            }
+
+            if (!sequence_column) {
+
+                throw std::runtime_error(
+                    location
+                    + ": required sequence column missing: "
+                    + columns.sequence
+                );
+            }
+
+            continue;
         }
 
-        if (!expected_columns) {
-            expected_columns = fields.size();
-        }
+        if (fields.size() != headers.size()) {
 
-        if (
-            fields.size()
-            != *expected_columns
-        ) {
             throw std::runtime_error(
                 location
                 + ": inconsistent number of columns"
@@ -162,25 +252,32 @@ std::vector<RawIndexEntry> read_index_file(
         RawIndexEntry entry;
 
         entry.origin.source = source;
+
         entry.origin.line_number = line_number;
 
-        if (fields.size() == 2) {
+        if (id_column) {
 
-            if (!valid_identifier(fields[0])) {
+            const auto& id =
+                fields[*id_column];
+
+            if (!valid_identifier(id)) {
+
                 throw std::runtime_error(
                     location
                     + ": invalid barcode identifier: "
-                    + fields[0]
+                    + id
                 );
             }
 
-            entry.origin.id = fields[0];
+            entry.origin.id = id;
         }
 
         try {
 
             entry.sequence =
-                normalize_sequence(fields.back());
+                normalize_sequence(
+                    fields[*sequence_column]
+                );
 
         } catch (const std::exception& error) {
 
@@ -191,10 +288,35 @@ std::vector<RawIndexEntry> read_index_file(
             );
         }
 
-        entries.push_back(std::move(entry));
+        for (
+            std::size_t i = 0;
+            i < headers.size();
+            ++i
+        ) {
+
+            if (
+                i == *sequence_column
+                || (id_column && i == *id_column)
+            ) {
+
+                continue;
+            }
+
+            entry.origin.metadata.emplace(
+
+                headers[i],
+
+                fields[i]
+            );
+        }
+
+        entries.push_back(
+            std::move(entry)
+        );
     }
 
     if (input.bad()) {
+
         throw std::runtime_error(
             "Error reading index file: "
             + path.string()
@@ -202,6 +324,7 @@ std::vector<RawIndexEntry> read_index_file(
     }
 
     if (entries.empty()) {
+
         throw std::runtime_error(
             "Empty index file: "
             + path.string()
@@ -812,7 +935,9 @@ BarcodeSet IndexRegistry::load(
                                 origin.source
                                     == raw.origin.source
                                 && origin.id
-                                    == raw.origin.id;
+                                    == raw.origin.id
+                                && origin.metadata
+                                    == raw.origin.metadata;
                         }
                     );
 
@@ -893,12 +1018,17 @@ BarcodeSet IndexRegistry::load(
         if (!file_cache.contains(path)) {
 
             auto entries =
-                read_index_file(path, source);
+                read_index_file(path, source, options.columns);
 
             std::map<
                 std::string,
                 std::string
             > source_ids;
+
+            std::map<
+                std::string,
+                std::map<std::string, std::string>
+            > source_metadata;
 
             for (const auto& entry : entries) {
 
@@ -918,6 +1048,34 @@ BarcodeSet IndexRegistry::load(
                 ) {
                     throw std::runtime_error(
                         "Conflicting barcode identifier: "
+                        + source
+                        + ":"
+                        + *entry.origin.id
+                    );
+                }
+            }
+
+
+            for (const auto& entry : entries) {
+
+                if (!entry.origin.id) {
+                    continue;
+                }
+
+                const auto [it, inserted] =
+                    source_metadata.emplace(
+                        *entry.origin.id,
+                        entry.origin.metadata
+                    );
+
+                if (
+                    !inserted
+                    && it->second
+                        != entry.origin.metadata
+                ) {
+
+                    throw std::runtime_error(
+                        "Conflicting index metadata: "
                         + source
                         + ":"
                         + *entry.origin.id

@@ -349,6 +349,57 @@
             },
             "additionalProperties": false
         },
+        "ultima_pcr_selection": {
+            "type": "object",
+            "properties": {
+                "indexes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/index_selection"
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "indexes"
+            ]
+        },
+        "ultima_input": {
+            "type": "object",
+            "properties": {
+                "prefix": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "minimum_reads": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "identifier_column": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "pcr_selection": {
+                    "anyOf": [
+                        {
+                            "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/ultima_pcr_selection"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false
+        },
         "input": {
             "type": "object",
             "properties": {
@@ -448,6 +499,9 @@
                 },
                 "discovery": {
                     "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/discovery"
+                },
+                "ultima": {
+                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/ultima_input"
                 },
                 "validation": {
                     "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/input_validation"
@@ -550,6 +604,23 @@
         "index_registry": {
             "type": "object",
             "properties": {
+                "columns": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "sequence": {
+                            "type": "string",
+                            "minLength": 1
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
+                },
                 "extensions": {
                     "type": "array",
                     "items": {
@@ -789,7 +860,7 @@
                 {
                     "type": "object",
                     "properties": {
-                        "set": {
+                        "name": {
                             "type": "string",
                             "minLength": 1
                         },
@@ -808,8 +879,7 @@
                     },
                     "additionalProperties": false,
                     "required": [
-                        "set",
-                        "ids"
+                        "name"
                     ]
                 }
             ]

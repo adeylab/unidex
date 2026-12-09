@@ -46,14 +46,14 @@ public:
 
         write(
             "indexes/plate1.tsv",
-            "A01\tACGT\n"
+            "id\tsequence\n" "A01\tACGT\n"
             "A02\tTGCA\n"
             "A03\tAGTC\n"
         );
 
         write(
             "indexes/plate2.tsv",
-            "A01\tGGCC\n"
+            "id\tsequence\n" "A01\tGGCC\n"
             "A02\tTTAA\n"
         );
 
@@ -275,11 +275,11 @@ TEST_CASE(
             "TN5": {
                 "indexes": [
                     {
-                        "set": "plate1",
+                        "name": "plate1",
                         "ids": ["A01", "A03"]
                     },
                     {
-                        "set": "plate2",
+                        "name": "plate2",
                         "ids": ["A01"]
                     }
                 ]
@@ -370,7 +370,7 @@ TEST_CASE(
             "TN5": {
                 "indexes": [
                     {
-                        "set": "plate1",
+                        "name": "plate1",
                         "ids": ["Z99"]
                     }
                 ]
@@ -1565,5 +1565,132 @@ TEST_CASE(
     REQUIRE(
         cfg["output"]["directory"]
         == (temp.root / "demultiplex/test_run").string()
+    );
+}
+
+
+TEST_CASE(
+    "Index selection supports concise full sets",
+    "[configuration][index_selection]"
+)
+{
+    nlohmann::json config = {
+        {"indexes", {"plate1", "plate2"}}
+    };
+
+    const auto options =
+        unidex::parse_index_options(config);
+
+    REQUIRE(options.indexes.size() == 2);
+
+    CHECK(options.indexes[0].set == "plate1");
+
+    CHECK(options.indexes[1].set == "plate2");
+
+    CHECK_FALSE(options.indexes[0].ids.has_value());
+}
+
+
+TEST_CASE(
+    "Expanded index selections may omit IDs",
+    "[configuration][index_selection]"
+)
+{
+    nlohmann::json config = {
+        {"indexes", nlohmann::json::array({
+            {
+                {"name", "plate1"}
+            }
+        })}
+    };
+
+    const auto options =
+        unidex::parse_index_options(config);
+
+    REQUIRE(options.indexes.size() == 1);
+
+    CHECK(options.indexes[0].set == "plate1");
+
+    CHECK_FALSE(options.indexes[0].ids.has_value());
+}
+
+
+TEST_CASE(
+    "Full plates and well subsets can be combined",
+    "[configuration][index_selection]"
+)
+{
+    nlohmann::json config = {
+        {"indexes", nlohmann::json::array({
+
+            "plate1",
+
+            {
+                {"name", "plate2"},
+                {"ids", {"A01", "B02"}}
+            }
+        })}
+    };
+
+    const auto options =
+        unidex::parse_index_options(config);
+
+    REQUIRE(options.indexes.size() == 2);
+
+    CHECK_FALSE(options.indexes[0].ids.has_value());
+
+    REQUIRE(options.indexes[1].ids.has_value());
+
+    CHECK(
+        *options.indexes[1].ids
+        == std::vector<std::string>{"A01", "B02"}
+    );
+}
+
+
+TEST_CASE(
+    "Index column mappings are inherited from registry settings",
+    "[configuration][index_selection]"
+)
+{
+    nlohmann::json config = {
+        {"indexes", {"plate1"}}
+    };
+
+    nlohmann::json registry = {
+        {"columns", {
+            {"id", "well"},
+            {"sequence", "primer"}
+        }}
+    };
+
+    const auto options =
+        unidex::parse_index_options(
+            config,
+            registry
+        );
+
+    CHECK(options.columns.id == "well");
+
+    CHECK(options.columns.sequence == "primer");
+}
+
+
+TEST_CASE(
+    "Deprecated set selection syntax is rejected",
+    "[configuration][index_selection]"
+)
+{
+    nlohmann::json config = {
+        {"indexes", nlohmann::json::array({
+            {
+                {"set", "plate1"},
+                {"ids", {"A01"}}
+            }
+        })}
+    };
+
+    CHECK_THROWS(
+        unidex::parse_index_options(config)
     );
 }

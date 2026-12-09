@@ -231,7 +231,10 @@ Json serialize_entries(
                 {"qualified_id", qualified},
 
                 {"line_number",
-                    origin.line_number}
+                    origin.line_number},
+
+                {"metadata",
+                    origin.metadata}
             });
         }
 
@@ -283,6 +286,35 @@ IndexLoadOptions parse_index_options(
             true
         );
 
+    const auto columns =
+        object_or_empty(
+            registry_settings,
+            "columns"
+        );
+
+    options.columns.id =
+        columns.value(
+            "id",
+            std::string("id")
+        );
+
+    options.columns.sequence =
+        columns.value(
+            "sequence",
+            std::string("sequence")
+        );
+
+    if (
+        options.columns.id.empty()
+        || options.columns.sequence.empty()
+        || options.columns.id == options.columns.sequence
+    ) {
+
+        throw std::runtime_error(
+            "Invalid index registry column mappings"
+        );
+    }
+
     if (barcode.contains("indexes")) {
 
         const auto& indexes =
@@ -311,21 +343,11 @@ IndexLoadOptions parse_index_options(
 
                 options.indexes.emplace_back(name);
 
+
             } else if (selection.is_object()) {
 
                 const auto name =
-                    require_string(selection, "set");
-
-                if (
-                    !selection.contains("ids")
-                    || !selection.at("ids").is_array()
-                ) {
-
-                    throw std::runtime_error(
-                        "Index subset must contain "
-                        "an ids array"
-                    );
-                }
+                    require_string(selection, "name");
 
                 for (
                     const auto& [key, value]
@@ -333,8 +355,9 @@ IndexLoadOptions parse_index_options(
                 ) {
 
                     if (
-                        key != "set"
+                        key != "name"
                         && key != "ids"
+                        && !key.starts_with("_comment")
                     ) {
 
                         throw std::runtime_error(
@@ -344,14 +367,28 @@ IndexLoadOptions parse_index_options(
                     }
                 }
 
-                auto ids =
-                    selection.at("ids")
-                        .get<std::vector<std::string>>();
+                if (!selection.contains("ids")) {
 
-                options.indexes.emplace_back(
-                    name,
-                    ids
-                );
+                    options.indexes.emplace_back(name);
+
+                } else {
+
+                    if (!selection.at("ids").is_array()) {
+
+                        throw std::runtime_error(
+                            "Index selection ids must be an array"
+                        );
+                    }
+
+                    auto ids =
+                        selection.at("ids")
+                            .get<std::vector<std::string>>();
+
+                    options.indexes.emplace_back(
+                        name,
+                        ids
+                    );
+                }
 
             } else {
 

@@ -112,9 +112,9 @@ TEST_CASE(
 {
     TestRegistry temp;
 
-    temp.write("plate1.tsv", "A01\tACGT\n");
+    temp.write("plate1.tsv", "id\tsequence\n" "A01\tACGT\n");
 
-    temp.write("plate2.txt", "TGCA\n");
+    temp.write("plate2.txt", "sequence\n" "TGCA\n");
 
     temp.write("README.md", "Not an index\n");
 
@@ -139,7 +139,7 @@ TEST_CASE(
 
     temp.write(
         "test.txt",
-        "# comment\nACGT\nTGCA\n\n"
+        "sequence\n" "# comment\nACGT\nTGCA\n\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -175,7 +175,7 @@ TEST_CASE(
 
     temp.write(
         "plate1.tsv",
-        "A01\tACGT\nA02\tTGCA\n"
+        "id\tsequence\n" "A01\tACGT\nA02\tTGCA\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -210,12 +210,12 @@ TEST_CASE(
 
     temp.write(
         "plate1.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
     );
 
     temp.write(
         "plate2.tsv",
-        "A01\tTGCA\n"
+        "id\tsequence\n" "A01\tTGCA\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -262,7 +262,7 @@ TEST_CASE(
 
     temp.write(
         "test.tsv",
-        "A01\tACGT\nA01\tTGCA\n"
+        "id\tsequence\n" "A01\tACGT\nA01\tTGCA\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -287,12 +287,12 @@ TEST_CASE(
 
     temp.write(
         "plate1.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
     );
 
     temp.write(
         "plate2.tsv",
-        "B01\tACGT\n"
+        "id\tsequence\n" "B01\tACGT\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -395,7 +395,7 @@ TEST_CASE(
 
     temp.write(
         "test.txt",
-        "ACGT\n"
+        "sequence\n" "ACGT\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -429,7 +429,7 @@ TEST_CASE(
 
     temp.write(
         "test.txt",
-        "ACGTTAAG\n"
+        "sequence\n" "ACGTTAAG\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -463,7 +463,7 @@ TEST_CASE(
 
     temp.write(
         "custom.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
     );
 
     unidex::IndexRegistry registry(temp.root);
@@ -513,9 +513,9 @@ TEST_CASE(
 {
     TestRegistry temp;
 
-    temp.write("test.tsv", "ACGT\n");
+    temp.write("test.tsv", "sequence\n" "ACGT\n");
 
-    temp.write("test.txt", "TGCA\n");
+    temp.write("test.txt", "sequence\n" "TGCA\n");
 
     unidex::IndexRegistry registry(temp.root);
 
@@ -606,7 +606,7 @@ TEST_CASE(
 
     temp.write(
         "plate.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
         "A02\tTGCA\n"
         "A03\tGGCC\n"
         "A04\tTTAA\n"
@@ -653,13 +653,13 @@ TEST_CASE(
 
     temp.write(
         "plate1.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
         "A02\tTGCA\n"
     );
 
     temp.write(
         "plate2.tsv",
-        "A01\tGGCC\n"
+        "id\tsequence\n" "A01\tGGCC\n"
         "A02\tTTAA\n"
     );
 
@@ -691,13 +691,13 @@ TEST_CASE(
 
     temp.write(
         "plate1.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
         "A02\tTGCA\n"
     );
 
     temp.write(
         "plate2.tsv",
-        "A01\tGGCC\n"
+        "id\tsequence\n" "A01\tGGCC\n"
         "A02\tTTAA\n"
     );
 
@@ -728,7 +728,7 @@ TEST_CASE(
 
     temp.write(
         "plate.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
         "A02\tTGCA\n"
         "A03\tGGCC\n"
     );
@@ -767,7 +767,7 @@ TEST_CASE(
 
     temp.write(
         "plate.tsv",
-        "A01\tACGTTAAG\n"
+        "id\tsequence\n" "A01\tACGTTAAG\n"
         "A02\tTGCATGCA\n"
     );
 
@@ -806,7 +806,7 @@ TEST_CASE(
 
     temp.write(
         "plate.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
         "A02\tTGCA\n"
     );
 
@@ -857,7 +857,7 @@ TEST_CASE(
 
         temp.write(
             "unnamed.txt",
-            "ACGT\nTGCA\n"
+            "sequence\n" "ACGT\nTGCA\n"
         );
 
         options.indexes = {
@@ -893,7 +893,7 @@ TEST_CASE(
 
     temp.write(
         "plate.tsv",
-        "A01\tACGT\n"
+        "id\tsequence\n" "A01\tACGT\n"
         "A02\tTGCA\n"
         "A02\tGGCC\n"
     );
@@ -912,5 +912,309 @@ TEST_CASE(
     REQUIRE_THROWS_WITH(
         registry.load(options),
         "Conflicting barcode identifier: plate:A02"
+    );
+}
+
+
+TEST_CASE(
+    "Index columns are identified by name",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate.tsv",
+        "sequence\tbatch\tid\tultima_id\n"
+        "ACGT\tbatch one\tA01\tZ0001\n"
+        "TGCA\tbatch two\tA02\tZ0002\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {"plate"};
+
+    const auto result = registry.load(options);
+
+    REQUIRE(result.entries.size() == 2);
+
+    CHECK(
+        result.entries[0].canonical_sequence
+        == "ACGT"
+    );
+
+    const auto& origin =
+        result.entries[0].origins[0];
+
+    CHECK(origin.id.value() == "A01");
+
+    CHECK(
+        origin.metadata.at("ultima_id")
+        == "Z0001"
+    );
+
+    CHECK(
+        origin.metadata.at("batch")
+        == "batch one"
+    );
+}
+
+
+TEST_CASE(
+    "Index column names can be configured",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "custom.tsv",
+        "vendor\twell\tprimer\n"
+        "Z0001\tA01\tACGT\n"
+        "Z0002\tA02\tTGCA\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {
+
+        unidex::IndexSelection(
+            "custom",
+            {"A02"}
+        )
+    };
+
+    options.columns.id = "well";
+
+    options.columns.sequence = "primer";
+
+    const auto result = registry.load(options);
+
+    REQUIRE(result.entries.size() == 1);
+
+    CHECK(
+        result.entries[0].canonical_sequence
+        == "TGCA"
+    );
+
+    CHECK(
+        result.entries[0].origins[0].id.value()
+        == "A02"
+    );
+
+    CHECK(
+        result.entries[0]
+            .origins[0]
+            .metadata.at("vendor")
+        == "Z0002"
+    );
+}
+
+
+TEST_CASE(
+    "Optional index metadata may be empty",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate.tsv",
+        "id\tsequence\tbatch\tultima_id\n"
+        "A01\tACGT\t\tZ0001\n"
+        "A02\tTGCA\tbatch2\t\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {"plate"};
+
+    const auto result = registry.load(options);
+
+    REQUIRE(result.entries.size() == 2);
+
+    CHECK(
+        result.entries[0]
+            .origins[0]
+            .metadata.at("batch").empty()
+    );
+
+    CHECK(
+        result.entries[1]
+            .origins[0]
+            .metadata.at("ultima_id").empty()
+    );
+}
+
+
+TEST_CASE(
+    "Metadata provenance survives sequence deduplication",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate1.tsv",
+        "id\tsequence\tultima_id\n"
+        "A01\tACGT\tZ0001\n"
+    );
+
+    temp.write(
+        "plate2.tsv",
+        "id\tsequence\tultima_id\n"
+        "B01\tACGT\tZ0002\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {"plate1", "plate2"};
+
+    const auto result = registry.load(options);
+
+    REQUIRE(result.entries.size() == 1);
+
+    const auto& origins =
+        result.entries[0].origins;
+
+    REQUIRE(origins.size() == 2);
+
+    CHECK(
+        origins[0].metadata.at("ultima_id")
+        == "Z0001"
+    );
+
+    CHECK(
+        origins[1].metadata.at("ultima_id")
+        == "Z0002"
+    );
+}
+
+
+TEST_CASE(
+    "Headerless index files are rejected",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate.tsv",
+        "A01\tACGT\n"
+        "A02\tTGCA\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {"plate"};
+
+    CHECK_THROWS(registry.load(options));
+}
+
+
+TEST_CASE(
+    "Duplicate index column names are rejected",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate.tsv",
+        "id\tsequence\tid\n"
+        "A01\tACGT\tB01\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {"plate"};
+
+    CHECK_THROWS(registry.load(options));
+}
+
+
+TEST_CASE(
+    "Conflicting metadata for one index ID is rejected",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate.tsv",
+        "id\tsequence\tultima_id\n"
+        "A01\tACGT\tZ0001\n"
+        "A01\tACGT\tZ0002\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {"plate"};
+
+    CHECK_THROWS(registry.load(options));
+}
+
+
+TEST_CASE(
+    "Subset selection retains index metadata and orientation",
+    "[indexes][headers]"
+)
+{
+    TestRegistry temp;
+
+    temp.write(
+        "plate.tsv",
+        "ultima_id\tsequence\tid\n"
+        "Z0001\tACGTTAAG\tA01\n"
+        "Z0002\tTGCATGCA\tA02\n"
+    );
+
+    unidex::IndexRegistry registry(temp.root);
+
+    unidex::IndexLoadOptions options;
+
+    options.indexes = {
+
+        unidex::IndexSelection(
+            "plate",
+            {"A01"}
+        )
+    };
+
+    options.reverse_complement = true;
+
+    const auto result = registry.load(options);
+
+    REQUIRE(result.entries.size() == 1);
+
+    CHECK(
+        result.entries[0].canonical_sequence
+        == "ACGTTAAG"
+    );
+
+    CHECK(
+        result.entries[0].matching_sequence
+        == "CTTAACGT"
+    );
+
+    CHECK(
+        result.entries[0]
+            .origins[0]
+            .metadata.at("ultima_id")
+        == "Z0001"
     );
 }

@@ -1,5 +1,6 @@
 #include "unidex/input_discovery.hpp"
 #include "unidex/run_paths.hpp"
+#include "unidex/ultima_discovery.hpp"
 
 #include <fnmatch.h>
 
@@ -511,7 +512,8 @@ void discover_illumina(
 
 
 void discover_ultima(
-    InputManifest& manifest
+    InputManifest& manifest,
+    const Json& ultima_settings
 )
 {
     if (
@@ -540,6 +542,12 @@ void discover_ultima(
 
     const bool recursive =
         settings.value("recursive", true);
+
+    const auto prefix =
+        ultima_settings.value(
+            "prefix",
+            std::string("")
+        );
 
     std::set<fs::path> seen;
 
@@ -585,6 +593,31 @@ void discover_ultima(
             });
 
             continue;
+        }
+
+        if (!prefix.empty()) {
+
+            const bool prefix_matches =
+                filename.starts_with(prefix)
+                && (
+                    filename.size() == prefix.size()
+                    || filename[prefix.size()] == '_'
+                    || filename[prefix.size()] == '-'
+                    || prefix.back() == '_'
+                    || prefix.back() == '-'
+                );
+
+            if (!prefix_matches) {
+
+                manifest.excluded_files.push_back({
+
+                    path,
+
+                    "ultima_prefix_mismatch"
+                });
+
+                continue;
+            }
         }
 
         if (path.extension() != ".cram") {
@@ -699,6 +732,157 @@ InputManifest discover_input(
             run.name,
             run.installation_root
         );
+
+    const auto explicit_manifest =
+        first.at("input").value(
+            "manifest",
+            Json(nullptr)
+        );
+
+    if (!explicit_manifest.is_null()) {
+
+        if (
+            !explicit_manifest.is_string()
+            || explicit_manifest.get<std::string>().empty()
+        ) {
+
+            throw std::runtime_error(
+                "input.manifest must be a nonempty path"
+            );
+        }
+
+        fs::path manifest_path =
+            explicit_manifest.get<std::string>();
+
+        // Relative manifest paths are relative to the
+        // run configuration, not the working directory.
+
+        if (manifest_path.is_relative()) {
+
+            manifest_path =
+                run.source_file.parent_path()
+                / manifest_path;
+        }
+
+        manifest_path =
+            fs::canonical(manifest_path);
+
+        result.platform =
+            first.at("input").at("platform")
+                .get<std::string>();
+
+        result.format =
+            first.at("input").at("format")
+                .get<std::string>();
+
+        if (
+            result.platform != "ultima"
+            || result.format != "cram"
+        ) {
+
+            throw std::runtime_error(
+                "Explicit manifest ingestion currently "
+                "requires Ultima CRAM inputs"
+            );
+        }
+
+        result.required_streams =
+            required_streams(run);
+
+        if (
+            result.required_streams
+            != std::vector<std::string>{"R1"}
+        ) {
+
+            throw std::runtime_error(
+                "Ultima input manifest requires "
+                "one logical R1 stream"
+            );
+        }
+
+        result.input_directory =
+            manifest_path.parent_path();
+
+        result.output_directory =
+            fs::weakly_canonical(
+                paths.output_directory
+            );
+
+        for (const auto& mode : run.modes) {
+
+            const auto& cfg =
+                mode.configuration;
+
+            const auto& input =
+                cfg.at("input");
+
+            const auto mode_paths =
+                resolve_run_paths(
+                    cfg,
+                    run.name,
+                    run.installation_root
+                );
+
+            if (
+                input.value(
+                    "manifest",
+                    Json(nullptr)
+                ) != explicit_manifest
+
+                || input.at("platform")
+                    != result.platform
+
+                || input.at("format")
+                    != result.format
+
+                || fs::weakly_canonical(
+                    mode_paths.output_directory
+                ) != result.output_directory
+
+                || input.value(
+                    "ultima",
+                    Json::object()
+                ) != first.at("input").value(
+                    "ultima",
+                    Json::object()
+                )
+
+                || cfg.value(
+                    "index_registry",
+                    Json::object()
+                ) != first.value(
+                    "index_registry",
+                    Json::object()
+                )
+
+                || cfg.at("paths").at("indexes")
+                    != first.at("paths").at("indexes")
+            ) {
+
+                throw std::runtime_error(
+                    "Incompatible shared manifest "
+                    "settings in mode " + mode.name
+                );
+            }
+        }
+
+        result.discovery_settings = {
+
+            {"method", "explicit_manifest"},
+
+            {"manifest", manifest_path.string()},
+
+            {"automatic_filters_applied", false}
+        };
+
+        load_ultima_input_manifest(
+            run,
+            result,
+            manifest_path
+        );
+
+        return result;
+    }
 
     if (!fs::is_directory(paths.input_directory)) {
 
@@ -831,7 +1015,18 @@ InputManifest discover_input(
             );
         }
 
-        discover_ultima(result);
+        discover_ultima(
+            result,
+            first.at("input").value(
+                "ultima",
+                Json::object()
+            )
+        );
+
+        reconcile_ultima_inputs(
+            run,
+            result
+        );
     }
 
     if (result.groups.empty()) {
@@ -917,7 +1112,9 @@ nlohmann::json InputGroup::summary() const
 
         {"streams", streams},
 
-        {"total_bytes", total_bytes()}
+        {"total_bytes", total_bytes()},
+
+        {"ultima", ultima_metadata}
     };
 }
 
@@ -992,7 +1189,9 @@ nlohmann::json InputManifest::summary() const
 
         {"excluded_files", exclusions},
 
-        {"input_groups", input_groups}
+        {"input_groups", input_groups},
+
+        {"ultima_discovery", ultima_discovery}
     };
 }
 

@@ -537,36 +537,36 @@ def test_clear_inline_sequences(sequences):
     [
         [
             {
-                "set": "sciMET_Tn5_plate1",
+                "name": "sciMET_Tn5_plate1",
                 "ids": ["A01"]
             }
         ],
         [
             {
-                "set": "sciMET_Tn5_plate1",
+                "name": "sciMET_Tn5_plate1",
                 "ids": ["A01", "A02", "A03"]
             }
         ],
         [
             "sciMET_Tn5_plate1",
             {
-                "set": "sciMET_Tn5_plate2",
+                "name": "sciMET_Tn5_plate2",
                 "ids": ["A01", "A02"]
             }
         ],
         [
             {
-                "set": "sciMET_Tn5_plate1",
+                "name": "sciMET_Tn5_plate1",
                 "ids": ["A01"]
             },
             {
-                "set": "sciMET_Tn5_plate2",
+                "name": "sciMET_Tn5_plate2",
                 "ids": ["A01"]
             }
         ],
         [
             {
-                "set": "/path/to/custom_indexes.tsv",
+                "name": "/path/to/custom_indexes.tsv",
                 "ids": ["sample01"]
             }
         ]
@@ -589,17 +589,17 @@ def test_index_subset_selection(indexes):
 @pytest.mark.parametrize(
     "indexes",
     [
-        [{"set": "plate1", "ids": []}],
-        [{"set": "plate1", "ids": ["A01", "A01"]}],
-        [{"set": "plate1", "ids": "A01"}],
-        [{"set": "plate1"}],
+        [{"name": "plate1", "ids": []}],
+        [{"name": "plate1", "ids": ["A01", "A01"]}],
+        [{"name": "plate1", "ids": "A01"}],
+        [{"set": "plate1", "ids": ["A01"]}],
         [{"ids": ["A01"]}],
-        [{"set": "", "ids": ["A01"]}],
-        [{"set": "plate1", "ids": [1]}],
-        [{"set": "plate1", "ids": [""]}],
+        [{"name": "", "ids": ["A01"]}],
+        [{"name": "plate1", "ids": [1]}],
+        [{"name": "plate1", "ids": [""]}],
         [
             {
-                "set": "plate1",
+                "name": "plate1",
                 "ids": ["A01"],
                 "unknown": True
             }
@@ -618,3 +618,30 @@ def test_invalid_index_subset_selection(indexes):
     }
 
     assert_invalid(cfg, "run")
+
+
+@pytest.mark.parametrize(
+    "indexes",
+    [
+        ["plate1"],
+        [{"name": "plate1"}],
+        [{"name": "plate1", "ids": ["A01", "A02"]}],
+        [
+            "plate1",
+            {"name": "plate2"},
+            {"name": "plate3", "ids": ["B01", "B02"]}
+        ]
+    ]
+)
+def test_valid_index_selection_forms(indexes):
+    cfg = {
+        "run": "selection_test",
+        "mode": "sciMET_ultima_UG100",
+        "barcodes": {
+            "TN5": {
+                "indexes": indexes
+            }
+        }
+    }
+
+    assert not validate_document(cfg, "run")

@@ -66,6 +66,11 @@
             "stable_interval_seconds": 300,
             "timeout_hours": 24,
             "completion_marker": null
+        },
+        "ultima": {
+            "_comment": "Ultima PCR input discovery. Automatic selection excludes positive read counts below minimum_reads. Explicit PCR selections override this threshold.",
+            "minimum_reads": 1000000,
+            "identifier_column": "ultima_id"
         }
     },
     "processing": {
@@ -84,7 +89,7 @@
         "mode_assignment": "all"
     },
     "index_registry": {
-        "_comment": "Named index sets resolve against files in the indexes directory. Custom sets must use explicit paths.",
+        "_comment": "Index files require named tab-delimited column headers. Named index sets resolve against the indexes directory. Custom sets use explicit paths. Additional columns are retained as index metadata.",
         "extensions": [
             ".tsv",
             ".txt"
@@ -93,7 +98,11 @@
         "allow_multiple_sets": true,
         "deduplicate_identical_entries": true,
         "on_conflicting_id": "error",
-        "on_missing_set": "error"
+        "on_missing_set": "error",
+        "columns": {
+            "id": "id",
+            "sequence": "sequence"
+        }
     },
     "barcode_defaults": {
         "_comment": "General matching defaults. Barcode length is inferred from the selected index sets.",

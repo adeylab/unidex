@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 
-"""Read-only inventory of existing UniDex index files."""
+"""Inventory header-based UniDex index registries."""
 
 import argparse
 import csv
+import json
 import re
 
 from collections import Counter, defaultdict
@@ -12,146 +13,220 @@ from pathlib import Path
 
 DNA = re.compile(r"^[ACGTN]+$", re.IGNORECASE)
 
-
-def is_dna(value):
-    return bool(DNA.fullmatch(value))
+IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
-def is_integer(value):
-    return bool(re.fullmatch(r"[0-9]+", value))
+def inventory(path, id_column, sequence_column):
 
-
-def inventory(path):
-    rows = []
-    widths = Counter()
-    sequence_lengths = Counter()
-    layouts = Counter()
+    headers = None
 
     sequences = Counter()
+
+    lengths = Counter()
+
     ids = defaultdict(set)
-    sequence_ids = defaultdict(set)
 
-    invalid_rows = []
-    header_rows = 0
+    metadata_values = defaultdict(set)
 
-    for line_no, line in enumerate(
+    identifier_metadata = {}
+
+    errors = []
+
+    entries = 0
+
+    for number, raw in enumerate(
+
         path.read_text(
             encoding="utf-8-sig"
         ).splitlines(),
+
         1
     ):
-        line = line.strip()
-
-        if not line or line.startswith("#"):
-            continue
-
-        fields = line.split()
-        widths[len(fields)] += 1
-
-        # Recognize conventional header labels.
-        lowered = [field.lower() for field in fields]
 
         if (
-            lowered[-1] in {
-                "sequence",
-                "seq",
-                "barcode",
-                "index_sequence"
-            }
-            and not is_dna(fields[-1])
-            and not rows
+
+            not raw.strip()
+
+            or raw.lstrip().startswith("#")
         ):
-            header_rows += 1
+
             continue
 
-        identifier = None
-        sequence = None
-        layout = None
+        fields = [
 
-        if len(fields) == 1:
-            if is_dna(fields[0]):
-                sequence = fields[0]
-                layout = "sequence"
+            value.strip()
 
-        elif len(fields) == 2:
-            if is_dna(fields[1]):
-                identifier = fields[0]
-                sequence = fields[1]
-                layout = "id_sequence"
+            for value in raw.split("\t")
+        ]
 
-            elif is_dna(fields[0]):
-                sequence = fields[0]
-                identifier = fields[1]
-                layout = "sequence_id"
+        if headers is None:
 
-        elif len(fields) == 3:
-            if (
-                is_integer(fields[1])
-                and is_dna(fields[2])
+            headers = fields
+
+            if len(headers) != len(set(headers)):
+
+                errors.append(
+                    (number, "Duplicate column names")
+                )
+
+            if not all(
+                IDENTIFIER.fullmatch(h)
+                for h in headers
             ):
-                identifier = fields[0]
-                sequence = fields[2]
-                layout = "id_number_sequence"
 
-        if sequence is None:
-            invalid_rows.append(
-                (line_no, line[:200])
-            )
+                errors.append(
+                    (number, "Invalid column names")
+                )
+
+            if sequence_column not in headers:
+
+                errors.append(
+                    (number, "Missing sequence column")
+                )
+
+            if errors:
+                break
+
             continue
 
-        sequence = sequence.upper()
+        if len(fields) != len(headers):
 
-        rows.append((
-            identifier,
-            sequence
-        ))
+            errors.append(
+                (number, "Incorrect number of columns")
+            )
 
-        layouts[layout] += 1
-        sequence_lengths[len(sequence)] += 1
-        sequences[sequence] += 1
+            continue
+
+        row = dict(zip(headers, fields))
+
+        sequence = row[sequence_column].upper()
+
+        if not DNA.fullmatch(sequence):
+
+            errors.append(
+                (number, "Invalid nucleotide sequence")
+            )
+
+            continue
+
+        identifier = row.get(id_column)
+
+        if (
+            identifier is not None
+            and not IDENTIFIER.fullmatch(identifier)
+        ):
+
+            errors.append(
+                (number, "Invalid barcode ID")
+            )
+
+            continue
+
+        metadata = {
+
+            key: value
+
+            for key, value in row.items()
+
+            if key not in {
+                id_column,
+                sequence_column
+            }
+        }
 
         if identifier is not None:
+
             ids[identifier].add(sequence)
-            sequence_ids[sequence].add(identifier)
+
+            previous = identifier_metadata.setdefault(
+                identifier,
+                metadata
+            )
+
+            if previous != metadata:
+
+                errors.append(
+
+                    (
+                        number,
+                        f"Conflicting metadata: {identifier}"
+                    )
+                )
+
+        for key, value in metadata.items():
+
+            if value:
+
+                metadata_values[key].add(value)
+
+        entries += 1
+
+        sequences[sequence] += 1
+
+        lengths[len(sequence)] += 1
+
+    if not entries:
+
+        errors.append(
+            (0, "No valid index entries")
+        )
+
+    conflicts = sum(
+
+        len(values) > 1
+
+        for values in ids.values()
+    )
 
     return {
+
         "file": path.name,
-        "entries": len(rows),
+
+        "entries": entries,
+
         "unique_sequences": len(sequences),
-        "sequence_lengths": ",".join(
-            f"{length}:{count}"
-            for length, count
-            in sorted(sequence_lengths.items())
-        ),
-        "layouts": ",".join(
-            f"{layout}:{count}"
-            for layout, count
-            in sorted(layouts.items())
-        ),
-        "column_widths": ",".join(
-            f"{width}:{count}"
-            for width, count
-            in sorted(widths.items())
-        ),
+
         "unique_ids": len(ids),
-        "duplicate_sequence_rows": (
-            len(rows) - len(sequences)
+
+        "sequence_lengths": dict(
+            sorted(lengths.items())
         ),
-        "conflicting_ids": sum(
-            len(values) > 1
-            for values in ids.values()
-        ),
-        "sequences_with_multiple_ids": sum(
-            len(values) > 1
-            for values in sequence_ids.values()
-        ),
-        "header_rows": header_rows,
-        "invalid_rows": len(invalid_rows),
-        "invalid_examples": invalid_rows[:5]
+
+        "duplicate_sequence_rows":
+            entries - len(sequences),
+
+        "conflicting_ids": conflicts,
+
+        "columns": headers or [],
+
+        "metadata_columns": [
+
+            name
+
+            for name in (headers or [])
+
+            if name not in {
+                id_column,
+                sequence_column
+            }
+        ],
+
+        "metadata_unique_values": {
+
+            key: len(values)
+
+            for key, values
+            in metadata_values.items()
+        },
+
+        "invalid_rows": len(errors),
+
+        "errors": errors[:20]
     }
 
 
 def main():
+
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
@@ -166,148 +241,153 @@ def main():
         type=Path
     )
 
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=(
+            Path(__file__).resolve().parent.parent
+            / "unidex.json"
+        )
+    )
+
     args = parser.parse_args()
 
+    config = json.loads(
+        args.config.read_text()
+    )
+
+    registry = config.get("index_registry", {})
+
+    columns = registry.get("columns", {})
+
+    id_column = columns.get("id", "id")
+
+    sequence_column = columns.get(
+        "sequence", "sequence"
+    )
+
+    extensions = registry.get(
+        "extensions",
+        [".tsv", ".txt"]
+    )
+
+    extensions = {
+
+        value if value.startswith(".")
+        else "." + value
+
+        for value in extensions
+    }
+
     files = sorted(
+
         path
+
         for path in args.indexes.iterdir()
+
         if path.is_file()
-        and path.suffix.lower() in {
-            ".txt", ".tsv", ".csv"
-        }
+
+        and path.suffix in extensions
     )
 
     if not files:
+
         parser.error("No index files found")
 
     results = [
-        inventory(path)
+
+        inventory(
+            path,
+            id_column,
+            sequence_column
+        )
+
         for path in files
     ]
 
     args.output.parent.mkdir(
+
         parents=True,
+
         exist_ok=True
     )
 
-    fields = [
-        key
-        for key in results[0]
-        if key != "invalid_examples"
-    ]
+    fields = list(results[0])
 
     with args.output.open("w") as handle:
+
         writer = csv.DictWriter(
+
             handle,
+
             fieldnames=fields,
-            delimiter="\t",
-            extrasaction="ignore"
+
+            delimiter="\t"
         )
 
         writer.writeheader()
-        writer.writerows(results)
 
-    print("=== Index registry inventory ===")
-    print()
+        for result in results:
 
-    print(
-        f"{'FILE':45s} "
-        f"{'ENTRIES':>9s} "
-        f"{'LENGTHS':>16s} "
-        f"{'DUP':>6s} "
-        f"{'CONFL':>6s} "
-        f"{'INVALID':>7s}"
-    )
+            writer.writerow({
+
+                key: (
+                    json.dumps(value)
+                    if isinstance(value, (dict, list))
+                    else value
+                )
+
+                for key, value in result.items()
+            })
+
+    print("=== Header-based index inventory ===")
 
     for result in results:
+
         print(
-            f"{result['file']:45s} "
-            f"{result['entries']:9,d} "
-            f"{result['sequence_lengths']:>16s} "
-            f"{result['duplicate_sequence_rows']:6,d} "
-            f"{result['conflicting_ids']:6,d} "
-            f"{result['invalid_rows']:7,d}"
+
+            f"{result['file']:40s}",
+
+            f"{result['entries']:6,d}",
+
+            f"lengths={result['sequence_lengths']}",
+
+            f"metadata={result['metadata_columns']}",
+
+            f"invalid={result['invalid_rows']}"
         )
 
-    print()
-    print("=== Summary ===")
-
-    print("Index files:", len(results))
+    print("\nIndex files:", len(results))
 
     print(
+
         "Total entries:",
-        f"{sum(r['entries'] for r in results):,}"
+
+        sum(r["entries"] for r in results)
     )
 
-    print(
-        "Files with variable barcode lengths:",
-        sum(
-            "," in r["sequence_lengths"]
-            for r in results
-        )
-    )
+    invalid = [
 
-    print(
-        "Files with duplicate sequences:",
-        sum(
-            r["duplicate_sequence_rows"] > 0
-            for r in results
-        )
-    )
+        result
 
-    print(
-        "Files with conflicting identifiers:",
-        sum(
-            r["conflicting_ids"] > 0
-            for r in results
-        )
-    )
+        for result in results
 
-    print(
-        "Files with multiple IDs per sequence:",
-        sum(
-            r["sequences_with_multiple_ids"] > 0
-            for r in results
-        )
-    )
+        if result["invalid_rows"]
 
-    print(
-        "Files with unrecognized rows:",
-        sum(
-            r["invalid_rows"] > 0
-            for r in results
-        )
-    )
+        or result["conflicting_ids"]
+    ]
 
-    print()
-    print("=== Detected layouts ===")
+    if invalid:
 
-    layout_counts = Counter()
+        for result in invalid:
 
-    for result in results:
-        for item in result["layouts"].split(","):
-            if item:
-                layout, count = item.split(":")
-                layout_counts[layout] += int(count)
+            print(json.dumps(result, indent=2))
 
-    for layout, count in layout_counts.most_common():
-        print(f"{layout:30s} {count:12,d}")
+        raise SystemExit("INDEX_INVENTORY=FAIL")
 
-    print()
-    print("=== Unrecognized row examples ===")
-
-    for result in results:
-        if result["invalid_examples"]:
-            print()
-            print(result["file"])
-
-            for line_no, text in result["invalid_examples"]:
-                print(f"  Line {line_no}: {text}")
-
-    print()
-    print("Inventory written to:", args.output)
     print("INDEX_INVENTORY=PASS")
 
 
 if __name__ == "__main__":
+
     main()

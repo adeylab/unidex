@@ -1,0 +1,651 @@
+#include "unidex/output_assembler.hpp"
+
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+#include <utility>
+
+namespace unidex {
+
+namespace {
+
+using Json = nlohmann::json;
+
+void require_unique(
+    const std::vector<std::string>& values,
+    const std::string& context
+)
+{
+    const std::set<std::string> unique(
+        values.begin(), values.end()
+    );
+
+    if (unique.size() != values.size()) {
+        throw std::invalid_argument(
+            "Duplicate values in " + context
+        );
+    }
+}
+
+bool valid_tag(const std::string& tag)
+{
+    const auto alpha = [](char c) {
+        return
+            (c >= 'A' && c <= 'Z')
+            || (c >= 'a' && c <= 'z');
+    };
+
+    return tag.size() == 2
+        && alpha(tag[0])
+        && (
+            alpha(tag[1])
+            || (tag[1] >= '0' && tag[1] <= '9')
+        );
+}
+
+std::string name_pattern(
+    const Json& names
+)
+{
+    const auto style = names.value(
+        "style", std::string("legacy")
+    );
+
+    if (style == "custom") {
+        return names.at("template")
+            .get<std::string>();
+    }
+
+    if (style != "legacy") {
+        throw std::invalid_argument(
+            "Unsupported read naming style: " + style
+        );
+    }
+
+    const auto separator = names.value(
+        "metadata_separator",
+        std::string(":")
+    );
+
+    return "{barcodes}"
+        + separator
+        + "{counter}";
+}
+
+} // anonymous namespace
+
+
+OutputAssembler::OutputAssembler(
+    const std::string& run,
+    const ResolvedMode& mode
+)
+    : run_(run),
+      mode_(mode.name),
+      resolver_(mode)
+{
+    const auto& config = mode.configuration;
+
+    const auto& names = config.at("read_names");
+
+    const auto& output = config.at("output");
+
+    const auto& reads = config.at("output_reads");
+
+    if (
+        reads.contains("R1")
+        && reads.contains("R2")
+        && reads.size() == 2
+    ) {
+
+        layout_ = OutputLayout::PairedEnd;
+
+    } else if (
+        reads.contains("R1")
+        && reads.size() == 1
+    ) {
+
+        layout_ = OutputLayout::SingleEnd;
+
+    } else {
+
+        throw std::invalid_argument(
+            "Output assembler requires R1 or R1/R2"
+        );
+    }
+
+    if (
+        config.contains("annotations")
+        && config.at("annotations")
+            .value("enabled", false)
+    ) {
+
+        throw std::invalid_argument(
+            "Annotation output is not implemented yet"
+        );
+    }
+
+    barcode_order_ = names.value(
+        "barcode_order",
+        std::vector<std::string>{}
+    );
+
+    if (barcode_order_.empty()) {
+        throw std::invalid_argument(
+            "Explicit barcode_order is required"
+        );
+    }
+
+    require_unique(
+        barcode_order_,
+        "read_names.barcode_order"
+    );
+
+    for (const auto& role : barcode_order_) {
+
+        if (!resolver_.has_role(role)) {
+            throw std::invalid_argument(
+                "Unknown naming barcode: " + role
+            );
+        }
+    }
+
+    // Map iteration establishes a stable order
+    // for all corrected molecular identities.
+
+    for (const auto& [role, definition] : mode.barcodes) {
+
+        (void)definition;
+
+        identity_roles_.push_back(role);
+    }
+
+    barcode_separator_ = names.value(
+        "barcode_separator",
+        std::string("")
+    );
+
+    counter_scope_ = parse_counter_scope(
+        names.value(
+            "counter_scope",
+            std::string("mode")
+        )
+    );
+
+    if (
+        names.contains("metadata_order")
+        && !names.at("metadata_order").empty()
+    ) {
+
+        throw std::invalid_argument(
+            "Read-name metadata_order is not supported yet"
+        );
+    }
+
+    name_template_.emplace(
+
+        name_pattern(names),
+
+        std::set<std::string>{
+            "barcodes",
+            "counter",
+            "original_name",
+            "mode",
+            "run"
+        }
+    );
+
+    if (!name_template_->contains("counter")) {
+        throw std::invalid_argument(
+            "Read name must include {counter}"
+        );
+    }
+
+    if (
+        names.value("preserve_original_name", false)
+        && !name_template_->contains("original_name")
+    ) {
+
+        throw std::invalid_argument(
+            "Original name preservation requires "
+            "{original_name} in the template"
+        );
+    }
+
+    if (
+        counter_scope_ ==
+            CounterScope::BarcodeCombination
+    ) {
+
+        if (!name_template_->contains("barcodes")) {
+
+            throw std::invalid_argument(
+                "Combination counters require "
+                "{barcodes} in read names"
+            );
+        }
+
+        if (
+            std::set<std::string>(
+                barcode_order_.begin(),
+                barcode_order_.end()
+            )
+            !=
+            std::set<std::string>(
+                identity_roles_.begin(),
+                identity_roles_.end()
+            )
+        ) {
+
+            throw std::invalid_argument(
+                "Combination counters require all "
+                "molecular roles in read names"
+            );
+        }
+    }
+
+    partition_roles_ = output.value(
+        "partition_by",
+        std::vector<std::string>{"mode"}
+    );
+
+    require_unique(
+        partition_roles_,
+        "output.partition_by"
+    );
+
+    for (const auto& role : partition_roles_) {
+
+        if (
+            role != "mode"
+            && !resolver_.has_role(role)
+        ) {
+
+            throw std::invalid_argument(
+                "Unsupported partition role: " + role
+            );
+        }
+
+        if (
+            role != "mode"
+            && resolver_.default_representation(role)
+                == BarcodeRepresentation::ObservedSequence
+        ) {
+
+            throw std::invalid_argument(
+                "Observed barcode sequences cannot "
+                "define output partitions"
+            );
+        }
+    }
+
+    const auto bindings = output.value(
+        "alignment_tags",
+        Json::object()
+    );
+
+    for (const auto& [tag, definition] : bindings.items()) {
+
+        if (!valid_tag(tag)) {
+            throw std::invalid_argument(
+                "Invalid alignment tag: " + tag
+            );
+        }
+
+        TagBinding binding;
+
+        binding.tag = tag;
+
+        const auto source =
+            definition.at("source")
+                .get<std::string>();
+
+        if (source == "constant") {
+
+            binding.source = TagSource::Constant;
+
+            binding.constant =
+                definition.at("value")
+                    .get<std::string>();
+
+        } else if (source == "barcode") {
+
+            binding.source = TagSource::Barcode;
+
+            binding.roles = {
+                definition.at("id")
+                    .get<std::string>()
+            };
+
+        } else if (source == "barcode_combination") {
+
+            binding.source =
+                TagSource::BarcodeCombination;
+
+            binding.roles =
+                definition.at("barcodes")
+                    .get<std::vector<std::string>>();
+
+            if (binding.roles.empty()) {
+                throw std::invalid_argument(
+                    "Empty barcode combination tag"
+                );
+            }
+
+            require_unique(
+                binding.roles,
+                "alignment tag " + tag
+            );
+
+            binding.separator = definition.value(
+                "separator",
+                barcode_separator_
+            );
+
+        } else {
+
+            throw std::invalid_argument(
+                "Unsupported alignment tag source: "
+                + source
+            );
+        }
+
+        if (definition.contains("representation")) {
+
+            binding.representation =
+                parse_barcode_representation(
+                    definition.at("representation")
+                        .get<std::string>()
+                );
+        }
+
+        for (const auto& role : binding.roles) {
+
+            if (!resolver_.has_role(role)) {
+                throw std::invalid_argument(
+                    "Unknown tag barcode role: "
+                    + role
+                );
+            }
+
+            const auto representation =
+                binding.representation.value_or(
+                    resolver_.default_representation(
+                        role
+                    )
+                );
+
+            resolver_.validate_representation(
+                role,
+                representation
+            );
+
+            if (
+                tag == "RG"
+                && representation ==
+                    BarcodeRepresentation::ObservedSequence
+            ) {
+
+                throw std::invalid_argument(
+                    "RG cannot depend on observed errors"
+                );
+            }
+        }
+
+        tags_.push_back(std::move(binding));
+    }
+}
+
+
+std::string OutputAssembler::render_tag(
+    const TagBinding& binding,
+    const AssayResult& result
+) const
+{
+    if (binding.source == TagSource::Constant) {
+        return binding.constant;
+    }
+
+    std::vector<std::string> values;
+
+    values.reserve(binding.roles.size());
+
+    for (const auto& role : binding.roles) {
+
+        const auto& barcode =
+            result.barcodes.at(role);
+
+        const auto representation =
+            binding.representation.value_or(
+                resolver_.default_representation(role)
+            );
+
+        values.push_back(
+            resolver_.represent(
+                barcode,
+                representation
+            )
+        );
+    }
+
+    return join_output_values(
+        values,
+        binding.separator
+    );
+}
+
+
+AssembledOutput OutputAssembler::assemble(
+    const AssayResult& result,
+    OutputCounterManager& counters
+) const
+{
+    if (!result.assigned()) {
+        throw std::invalid_argument(
+            "Cannot assemble unassigned result"
+        );
+    }
+
+    const auto expected_reads =
+        layout_ == OutputLayout::PairedEnd
+        ? std::size_t{2}
+        : std::size_t{1};
+
+    if (
+        result.output_reads.size()
+        != expected_reads
+    ) {
+
+        throw std::invalid_argument(
+            "Unexpected output read count"
+        );
+    }
+
+    AssembledOutput assembled;
+
+    assembled.mode = mode_;
+
+    assembled.barcode_identity =
+        barcode_combination_key(
+            result,
+            resolver_,
+            identity_roles_
+        );
+
+    const auto formatted =
+        format_barcode_combination(
+            result,
+            resolver_,
+            barcode_order_,
+            barcode_separator_
+        );
+
+    const auto counter_key =
+        OutputCounterManager::make_key(
+            counter_scope_,
+            mode_,
+            assembled.barcode_identity
+        );
+
+    assembled.counter =
+        counters.peek_next(counter_key);
+
+    const auto name =
+        name_template_->render({
+
+            {"barcodes", formatted},
+
+            {"counter",
+                std::to_string(assembled.counter)},
+
+            {"original_name", result.identity},
+
+            {"mode", mode_},
+
+            {"run", run_}
+        });
+
+    for (const auto& role : partition_roles_) {
+
+        if (role == "mode") {
+
+            assembled.partition_key.push_back(
+                mode_
+            );
+
+            assembled.partition_values.emplace(
+                role, mode_
+            );
+
+        } else {
+
+            const auto& barcode =
+                result.barcodes.at(role);
+
+            assembled.partition_key.push_back(
+                resolver_.identity(barcode)
+            );
+
+            assembled.partition_values.emplace(
+                role,
+                resolver_.represent(barcode)
+            );
+        }
+    }
+
+    std::optional<std::string> read_group;
+
+    std::map<std::string, std::string> tags;
+
+    for (const auto& binding : tags_) {
+
+        auto value =
+            render_tag(binding, result);
+
+        if (binding.tag == "RG") {
+
+            if (value.empty()) {
+                throw std::invalid_argument(
+                    "Empty output read group"
+                );
+            }
+
+            read_group = std::move(value);
+
+        } else {
+
+            tags.emplace(
+                binding.tag,
+                std::move(value)
+            );
+        }
+    }
+
+    const auto make_record =
+        [&](const std::string& read,
+            OutputMate mate) {
+
+        const auto& retained =
+            result.output_reads.at(read);
+
+        OutputRecord record;
+
+        record.name = name;
+
+        record.sequence = retained.sequence;
+
+        record.qualities = retained.qualities;
+
+        record.mate = mate;
+
+        record.read_group = read_group;
+
+        record.string_tags = tags;
+
+        validate_output_record(record);
+
+        return record;
+    };
+
+    if (layout_ == OutputLayout::PairedEnd) {
+
+        assembled.bundle.first =
+            make_record(
+                "R1",
+                OutputMate::First
+            );
+
+        assembled.bundle.second =
+            make_record(
+                "R2",
+                OutputMate::Second
+            );
+
+    } else {
+
+        assembled.bundle.first =
+            make_record(
+                "R1",
+                OutputMate::Single
+            );
+    }
+
+    // Consume one counter only after the
+    // complete molecular bundle validates.
+
+    if (
+        counters.next(counter_key)
+        != assembled.counter
+    ) {
+
+        throw std::logic_error(
+            "Output counter changed unexpectedly"
+        );
+    }
+
+    return assembled;
+}
+
+
+OutputLayout OutputAssembler::layout()
+    const noexcept
+{
+    return layout_;
+}
+
+
+const std::vector<std::string>&
+OutputAssembler::barcode_order()
+    const noexcept
+{
+    return barcode_order_;
+}
+
+
+const std::vector<std::string>&
+OutputAssembler::partition_roles()
+    const noexcept
+{
+    return partition_roles_;
+}
+
+} // namespace unidex

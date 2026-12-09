@@ -20,6 +20,8 @@ struct IndexOrigin {
     std::optional<std::string> id;
     std::size_t line_number = 0;
 
+    std::map<std::string, std::string> metadata;
+
     bool operator==(const IndexOrigin&) const = default;
 };
 
@@ -78,6 +80,14 @@ struct IndexSelectionSummary {
 
 // Options for loading and combining index sets.
 
+struct IndexColumnNames {
+
+    std::string id = "id";
+
+    std::string sequence = "sequence";
+};
+
+
 struct IndexLoadOptions {
     std::vector<IndexSelection> indexes;
 
@@ -87,6 +97,8 @@ struct IndexLoadOptions {
 
     bool allow_custom_paths = true;
     bool allow_multiple_sets = true;
+
+    IndexColumnNames columns;
 };
 
 

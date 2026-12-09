@@ -94,20 +94,20 @@
             },
             "indexes": [
                 {
-                    "set": "tn5_scale_plate1",
                     "ids": [
                         "A01",
                         "A02",
                         "A03"
-                    ]
+                    ],
+                    "name": "tn5_scale_plate1"
                 },
                 {
-                    "set": "tn5_scale_plate2",
                     "ids": [
                         "B01",
                         "B02",
                         "B03"
-                    ]
+                    ],
+                    "name": "tn5_scale_plate2"
                 },
                 "/path/to/custom_tn5_indexes.tsv"
             ],

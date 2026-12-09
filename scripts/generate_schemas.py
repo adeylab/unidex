@@ -233,6 +233,23 @@ define("input_streams", obj({
     for name in ("R1", "I1", "I2", "R2")
 }))
 
+define("ultima_pcr_selection", obj({
+    "indexes": array(
+        ref("index_selection"),
+        minimum=1,
+        unique=True
+    )
+}, required=("indexes",)))
+
+define("ultima_input", obj({
+    "prefix": S,
+    "minimum_reads": I,
+    "identifier_column": S,
+    "pcr_selection": nullable(
+        ref("ultima_pcr_selection")
+    )
+}))
+
 define("input", obj({
     "run_name": S,
     "platform": enum("auto", "illumina", "ultima", "generic"),
@@ -253,6 +270,8 @@ define("input", obj({
     "streams": ref("input_streams"),
     "alignment": ref("alignment_input"),
     "discovery": ref("discovery"),
+    "ultima": ref("ultima_input"),
+    "manifest": nullable(S),
     "validation": ref("input_validation"),
     "wait_for_input": ref("wait_for_input")
 }))
@@ -281,6 +300,10 @@ define("processing", obj({
 # ============================================================
 
 define("index_registry", obj({
+    "columns": obj({
+        "id": S,
+        "sequence": S
+    }),
     "extensions": array(S, minimum=1, unique=True),
     "allow_custom_paths": B,
     "allow_multiple_sets": B,
@@ -343,9 +366,9 @@ define("index_selection", {
     "anyOf": [
         S,
         obj({
-            "set": S,
+            "name": S,
             "ids": array(S, minimum=1, unique=True)
-        }, required=("set", "ids"))
+        }, required=("name",))
     ]
 })
 
