@@ -79,6 +79,7 @@ add_library(
     src/joint_read_parser.cpp
     src/read_trimmer.cpp
     src/executable_assay.cpp
+    src/assay_compiler.cpp
 )
 
 target_include_directories(
@@ -225,5 +226,27 @@ add_executable(
 
 target_link_libraries(
     unidex_barcode_parallel_benchmark
+    PRIVATE unidex_core
+)
+
+
+add_executable(
+    unidex_inspect_compiled_assay
+    benchmarks/inspect_compiled_assay.cpp
+)
+
+target_link_libraries(
+    unidex_inspect_compiled_assay
+    PRIVATE unidex_core
+)
+
+
+add_executable(
+    unidex_demultiplex_cram_pilot
+    benchmarks/demultiplex_cram_pilot.cpp
+)
+
+target_link_libraries(
+    unidex_demultiplex_cram_pilot
     PRIVATE unidex_core
 )
