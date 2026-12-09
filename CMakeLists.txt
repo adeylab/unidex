@@ -65,6 +65,10 @@ add_library(
     src/sequencing_bundle.cpp
     src/input_discovery.cpp
     src/input_preflight.cpp
+    src/output_record.cpp
+    src/fastq_writer.cpp
+    src/alignment_writer.cpp
+    src/unified_output_writer.cpp
 )
 
 target_include_directories(
@@ -139,6 +143,7 @@ if(BUILD_TESTING)
         tests/unit/test_resolved_configuration.cpp
         tests/unit/test_alignment_reader.cpp
         tests/unit/test_fastq_reader.cpp
+        tests/unit/test_output_writers.cpp
     )
 
     target_link_libraries(
@@ -173,3 +178,15 @@ endif()
 # Bounded parallel input preflight.
 find_package(Threads REQUIRED)
 target_link_libraries(unidex_core PUBLIC Threads::Threads)
+
+# Development-only output writer benchmark.
+
+add_executable(
+    unidex_output_benchmark
+    benchmarks/output_benchmark.cpp
+)
+
+target_link_libraries(
+    unidex_output_benchmark
+    PRIVATE unidex_core
+)

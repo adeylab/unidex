@@ -164,3 +164,50 @@ validation of eligible alignment records.
 Raw input statistics and eligible-record statistics
 are retained separately.
 
+
+## Sequencing output writers
+
+OutputRecord is independent of the physical input format
+and contains a processed read name, sequence, numeric
+Phred qualities, mate identity, optional read group and
+configurable string-valued alignment auxiliary tags.
+
+The initial FASTQ writer supports plain and gzip output
+with buffered writes and configurable compression.
+
+Missing FASTQ qualities are rejected by default.
+Explicit quality substitution is supported by the
+writer API but must not occur silently.
+
+The alignment writer supports unaligned BAM and
+reference-free CRAM through HTSlib.
+
+All alignment read groups must be declared in the header.
+
+Auxiliary barcode and metadata tags are configurable.
+RG is handled separately from general string tags.
+
+Unaligned single-end records use flag 4.
+
+Unaligned paired-end records use flags 77 and 141.
+
+Paired alignment records share a read name.
+
+The writers preserve sequence and quality orientation
+as provided by the upstream processing engine.
+
+Successful explicit writer closure is required before
+output publication.
+
+Existing output files are rejected.
+
+Production output management will use private staging
+paths and atomic publication.
+
+Output writer regression tests verify sequence, name,
+quality, RG, auxiliary tags and alignment flags through
+BAM and CRAM round trips.
+
+The development output benchmark compares format size
+and encoding throughput independently of input decoding.
+
