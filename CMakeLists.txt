@@ -74,6 +74,7 @@ add_library(
     src/barcode_matcher.cpp
     src/barcode_neighborhood.cpp
     src/precomputed_barcode_matcher.cpp
+    src/adaptive_barcode_matcher.cpp
 )
 
 target_include_directories(
@@ -151,6 +152,7 @@ if(BUILD_TESTING)
         tests/unit/test_output_writers.cpp
         tests/unit/test_barcode_matcher.cpp
         tests/unit/test_precomputed_barcode_matcher.cpp
+        tests/unit/test_adaptive_barcode_matcher.cpp
     )
 
     target_link_libraries(
@@ -205,5 +207,15 @@ add_executable(
 
 target_link_libraries(
     unidex_barcode_matcher_benchmark
+    PRIVATE unidex_core
+)
+
+add_executable(
+    unidex_barcode_parallel_benchmark
+    benchmarks/barcode_parallel_benchmark.cpp
+)
+
+target_link_libraries(
+    unidex_barcode_parallel_benchmark
     PRIVATE unidex_core
 )
