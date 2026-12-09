@@ -200,3 +200,70 @@ Terminal partial adapters, optional components,
 configured search windows, metadata extraction and
 distal trimming are implemented separately.
 
+
+## Insert extraction and trimming
+
+The trimming engine operates on zero-based, half-open
+intervals in the original physical sequencing read.
+
+Sequence and quality coordinates remain synchronized.
+
+The initial operation order is:
+
+1. Optional distal adapter recognition.
+2. Residual 5-prime adapter cleanup.
+3. Residual 3-prime adapter cleanup.
+4. Internal adapter cleanup.
+5. Fixed-base trimming.
+6. Optional terminal quality trimming.
+7. Final retained length validation.
+
+Absence of an optional distal adapter does not fail
+the read.
+
+Distal adapter candidates are evaluated within the
+first overlapping candidate region.
+
+Minimum matching distance is preferred, followed by
+greater reference overlap.
+
+Distinct equally supported distal adapter start
+positions produce an explicit ambiguity rejection.
+
+Residual adapters are evaluated only at the configured
+terminus and removed for a bounded number of rounds.
+
+Distinct equally supported residual removal lengths
+produce an explicit ambiguity rejection.
+
+Internal adapter cleanup supports the explicit
+truncate_at_first_match policy.
+
+Quality trimming moves configured termini inward
+until the terminal window reaches the configured
+mean numeric Phred threshold.
+
+Missing qualities remain missing when quality trimming
+is disabled.
+
+Missing qualities cause rejection when quality trimming
+is enabled.
+
+Fixed trimming cannot produce an inverted interval.
+
+The final retained sequence must satisfy minimum and
+maximum length requirements.
+
+Maximum length rejection and 3-prime truncation are
+supported by the internal trimming interface.
+
+Every effective trimming operation records the before
+and after coordinates and, where applicable, matching
+distance.
+
+These events will support streaming QC aggregation.
+
+The initial implementation prioritizes correctness.
+Adapter scanning and diagnostic allocation overhead
+will be evaluated during real-data profiling.
+

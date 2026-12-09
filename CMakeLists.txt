@@ -77,6 +77,7 @@ add_library(
     src/adaptive_barcode_matcher.cpp
     src/adapter_matcher.cpp
     src/joint_read_parser.cpp
+    src/read_trimmer.cpp
 )
 
 target_include_directories(
@@ -157,6 +158,7 @@ if(BUILD_TESTING)
         tests/unit/test_adaptive_barcode_matcher.cpp
         tests/unit/test_adapter_matcher.cpp
         tests/unit/test_joint_read_parser.cpp
+        tests/unit/test_read_trimmer.cpp
     )
 
     target_link_libraries(

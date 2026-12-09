@@ -1303,3 +1303,188 @@ TEST_CASE(
         );
     }
 }
+
+
+#include "unidex/read_trimmer.hpp"
+#include "unidex/output_record.hpp"
+
+
+TEST_CASE(
+    "Complete Ultima read is parsed and trimmed into output record",
+    "[parser][trimming][ultima]"
+)
+{
+    JointReadParser parser(
+        ultima_components()
+    );
+
+    const std::string reverse_adapter =
+        "AGATCGGAAGAGCGTCGTGT";
+
+    // Introduce one error into each inline barcode.
+
+    auto observed_lig = ligation;
+
+    observed_lig.erase(4, 1);
+
+    auto observed_tn5 = tn5;
+
+    observed_tn5.insert(4, 1, 'T');
+
+    const std::string additional_genomic =
+        "TCGACTCGATGCTGACCTGA";
+
+    const std::string complete_insert =
+        genomic + additional_genomic;
+
+    SequencingRecord record;
+
+    record.name = "original_read";
+
+    record.read_group = "Z0018";
+
+    record.alignment_flags = 4;
+
+    record.sequence =
+        prefix
+        + observed_lig
+        + internal_adapter
+        + observed_tn5
+        + mosaic
+        + complete_insert
+        + reverse_adapter;
+
+    record.qualities.emplace();
+
+    for (
+        std::size_t i = 0;
+        i < record.sequence.size();
+        ++i
+    ) {
+
+        record.qualities->push_back(
+            static_cast<std::uint8_t>(i % 41)
+        );
+    }
+
+    const auto parsed =
+        parser.parse(record.sequence);
+
+    REQUIRE(parsed.assigned());
+
+    REQUIRE(parsed.total_distance == 2);
+
+    const auto& insert_component =
+        parsed.components.back();
+
+    AdapterMatcherOptions adapter_options;
+
+    adapter_options.maximum_distance = 2;
+
+    adapter_options.minimum_overlap = 8;
+
+    ReadTrimOptions trim_options;
+
+    trim_options.distal_adapter =
+        std::make_shared<AdapterMatcher>(
+            std::vector<std::string>{reverse_adapter},
+            adapter_options
+        );
+
+    trim_options.trim_3prime = 10;
+
+    trim_options.minimum_length = 25;
+
+    ReadTrimmer trimmer(trim_options);
+
+    const auto trimmed =
+        trimmer.trim(
+            record,
+            {
+                insert_component.begin,
+                insert_component.end
+            }
+        );
+
+    REQUIRE(trimmed.passed());
+
+    const auto extracted =
+        extract_trimmed_record(record, trimmed);
+
+    REQUIRE(
+        extracted.sequence
+        == complete_insert.substr(
+            0,
+            complete_insert.size() - 10
+        )
+    );
+
+    const auto& lig_match =
+        *parsed.components[1].barcode;
+
+    const auto& tn5_match =
+        *parsed.components[3].barcode;
+
+    REQUIRE(lig_match.assigned());
+
+    REQUIRE(tn5_match.assigned());
+
+    const auto& corrected_lig =
+        parser.components()[1].barcode_matcher->sequence(
+            *lig_match.barcode_index
+        );
+
+    const auto& corrected_tn5 =
+        parser.components()[3].barcode_matcher->sequence(
+            *tn5_match.barcode_index
+        );
+
+    REQUIRE(corrected_lig == ligation);
+
+    REQUIRE(corrected_tn5 == tn5);
+
+    OutputRecord output;
+
+    output.name =
+        *record.read_group
+        + "-" + corrected_lig
+        + "-" + corrected_tn5
+        + ":1";
+
+    output.sequence = extracted.sequence;
+
+    output.qualities = extracted.qualities;
+
+    output.read_group = extracted.read_group;
+
+    output.string_tags = {
+
+        {"ba", corrected_lig},
+
+        {"bb", corrected_tn5}
+    };
+
+    REQUIRE_NOTHROW(
+        validate_output_record(output)
+    );
+
+    REQUIRE(
+        output.name
+        == "Z0018-ACGTTAAGAC-GAACCGCG:1"
+    );
+
+    REQUIRE(
+        output.qualities->size()
+        == output.sequence.size()
+    );
+
+    REQUIRE(
+        output.qualities->front()
+        == record.qualities->at(trimmed.retained.begin)
+    );
+
+    REQUIRE(
+        output.qualities->back()
+        == record.qualities->at(trimmed.retained.end - 1)
+    );
+}
