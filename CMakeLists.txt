@@ -75,6 +75,7 @@ add_library(
     src/barcode_neighborhood.cpp
     src/precomputed_barcode_matcher.cpp
     src/adaptive_barcode_matcher.cpp
+    src/adapter_matcher.cpp
 )
 
 target_include_directories(
@@ -153,6 +154,7 @@ if(BUILD_TESTING)
         tests/unit/test_barcode_matcher.cpp
         tests/unit/test_precomputed_barcode_matcher.cpp
         tests/unit/test_adaptive_barcode_matcher.cpp
+        tests/unit/test_adapter_matcher.cpp
     )
 
     target_link_libraries(

@@ -127,3 +127,37 @@ comparisons against the direct matcher and comparison of
 real registry neighborhood counts against an independent
 Python implementation.
 
+
+## Future feature: optional selected-whitelist assessment
+
+TODO: Implement a user-invoked index assessment command.
+
+The index registry is a live resource. New index sets
+can be added without rebuilding UniDex.
+
+The assessment utility should operate on explicitly
+selected index sets, well subsets, and orientations,
+or on each barcode role in a resolved run configuration.
+
+It should evaluate:
+
+- Pairwise Hamming and Levenshtein distances.
+- Correction neighborhood ambiguity.
+- Exact barcode shadowing.
+- Simulated source recovery and misassignment.
+- Candidate maximum correction distances.
+- Advisory recommendations for matching policies.
+
+Assessment must be optional and separate from routine
+demultiplexing. It must not automatically combine
+unrelated barcode families or orientations.
+
+Recommendations must not modify run configuration
+without explicit user action.
+
+Reuse the development analysis utilities and validated
+matching engine where appropriate.
+
+Defer implementation until core demultiplexing and
+production validation are complete.
+
