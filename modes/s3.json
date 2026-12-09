@@ -12,15 +12,15 @@
 
     "barcodes": {
         "index1": {
-            "indexes": ["TruSeq_i7_10bp"]
+            "indexes": ["i7_TruLig_plate1"]
         },
 
         "index2": {
-            "indexes": ["TruSeq_i5_10bp"]
+            "indexes": ["i5_TruPCR_plate1"]
         },
 
         "index3": {
-            "indexes": ["s3_Tn5_8bp"]
+            "indexes": ["tn5_scale_plate1"]
         }
     },
 
