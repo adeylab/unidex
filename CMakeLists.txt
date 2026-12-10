@@ -67,6 +67,7 @@ add_library(
     src/ultima_discovery.cpp
     src/input_preflight.cpp
     src/serial_execution.cpp
+    src/qc_collector.cpp
     src/output_record.cpp
     src/bundle_codec.cpp
     src/molecular_spool.cpp

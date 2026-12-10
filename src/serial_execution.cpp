@@ -1,5 +1,8 @@
 #include "unidex/serial_execution.hpp"
 #include "unidex/ordered_pipeline.hpp"
+#include "unidex/qc_collector.hpp"
+#include "unidex/notifications.hpp"
+#include "unidex/read_architecture.hpp"
 #include <atomic>
 #include <optional>
 
@@ -390,6 +393,8 @@ struct ModeContext {
 
     UnifiedOutputOptions writer_options;
 
+    ModeQc qc;
+
     bool retire_by_pcr = false;
 
     std::uint64_t matched = 0;
@@ -421,6 +426,11 @@ struct ModeContext {
           router(run, mode),
           writer_options(
               compile_output_options(mode, output)
+          ),
+          qc(
+              mode.configuration.value(
+                  "qc", Json::object()
+              )
           )
     {
         if (!ultima) {
@@ -853,6 +863,12 @@ Json execute_serial(
         : compiled_assays.at(mode.name)
     );
 
+    write_json(
+        partitions.staging_directory()
+            / "_unidex_architecture.json",
+        describe_architecture(resolved)
+    );
+
     BundleReaderOptions reader_options;
 
     reader_options.alignment.threads = 1;
@@ -960,6 +976,10 @@ Json execute_serial(
     };
 
     OutputCounterManager counters;
+
+    RunInputQc input_qc(
+        config.value("qc", Json::object())
+    );
 
     std::map<std::string, std::uint64_t>
         outcomes;
@@ -1315,6 +1335,53 @@ Json execute_serial(
         return true;
     };
 
+    // Optional Slack lifecycle notifications.
+
+    const auto slack_settings =
+        config.value("slack", Json::object());
+
+    const bool notify_progress =
+        slack_settings.value("enabled", false)
+        && slack_settings.value("notify_progress", false);
+
+    const auto progress_minutes =
+        slack_settings.value(
+            "progress_interval_minutes",
+            60
+        );
+
+    const auto progress_interval =
+        std::chrono::minutes(
+            std::max(1, progress_minutes)
+        );
+
+    std::string mode_names;
+
+    for (const auto& context : contexts) {
+
+        if (!mode_names.empty()) {
+            mode_names += ", ";
+        }
+
+        mode_names += context->name;
+    }
+
+    unidex::notify_slack(
+        resolved.installation_root,
+        config,
+        "start",
+        "*UniDex started: " + resolved.name + "*"
+        + "\nModes: " + mode_names
+        + "\nInput groups: "
+        + std::to_string(manifest.groups.size())
+        + "\nThreads: "
+        + std::to_string(total_threads)
+        + "\nOutput: "
+        + manifest.output_directory.string()
+    );
+
+    auto last_progress = Clock::now();
+
     while (!limit || physical < limit) {
 
         if (batch_cursor == batch.size()) {
@@ -1343,7 +1410,47 @@ Json execute_serial(
             input.input_group_index
         );
 
+        if (
+            notify_progress
+            && physical > 0
+            && physical % 1024 == 0
+        ) {
+
+            const auto now = Clock::now();
+
+            if (
+                now - last_progress
+                >= progress_interval
+            ) {
+
+                const double rate =
+                    physical
+                    ? 100.0 * assigned / physical
+                    : 0.0;
+
+                unidex::notify_slack(
+                    resolved.installation_root,
+                    config,
+                    "progress",
+                    "*UniDex progress: "
+                    + resolved.name + "*"
+                    + "\nProcessed molecules: "
+                    + std::to_string(physical)
+                    + "\nAssigned molecules: "
+                    + std::to_string(assigned)
+                    + "\nAssignment percentage: "
+                    + std::to_string(rate)
+                    + "\nEmitted molecules: "
+                    + std::to_string(emitted)
+                );
+
+                last_progress = Clock::now();
+            }
+        }
+
         ++physical;
+
+        input_qc.observe(input.bundle);
 
         auto& stats =
             group_statistics.at(
@@ -1503,6 +1610,8 @@ Json execute_serial(
             ++context.outcomes[
                 assay_status_name(result.status)
             ];
+
+            context.qc.observe_evaluation(result);
 
             if (result.assigned()) {
 
@@ -1689,6 +1798,8 @@ Json execute_serial(
         ++emitted;
 
         ++context.emitted;
+
+        context.qc.observe_emission(result);
 
         const auto records =
             assembled.bundle.second
@@ -2194,6 +2305,36 @@ Json execute_serial(
         report["partition_retirement_policy"] =
             "per_mode";
     }
+
+    // Archive universal molecular QC.
+
+    Json molecular_qc = {
+
+        {"schema_version", 1},
+
+        {"run", resolved.name},
+
+        {"input", input_qc.summary()},
+
+        {"modes", Json::object()}
+    };
+
+    for (const auto& context : contexts) {
+
+        molecular_qc["modes"][context->name] =
+            context->qc.summary();
+    }
+
+    write_json(
+        partitions.staging_directory()
+            / "_unidex_qc.json",
+        molecular_qc
+    );
+
+    report["qc_file"] = "_unidex_qc.json";
+
+    report["architecture_file"] =
+        "_unidex_architecture.json";
 
     report["status"] = "complete";
 
