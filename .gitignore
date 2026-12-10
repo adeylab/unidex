@@ -34,3 +34,5 @@ unidex.local.json
 *.sam
 *.bai
 *.crai
+
+/build-profile/

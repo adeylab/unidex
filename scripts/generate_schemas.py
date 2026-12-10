@@ -726,7 +726,13 @@ define("output", obj({
     "atomic_publish": B,
     "validate_output": B,
     "overwrite_existing": B,
-    "max_open_files": P
+    "max_open_files": P,
+
+    "writer_management": obj({
+        "strategy": enum("direct", "buffered_spool"),
+        "buffer_memory_mb": integer(1, 65536),
+        "partition_buffer_kb": integer(1, 67108864)
+    })
 }))
 
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/partition_writer.hpp"
+#include "unidex/molecular_spool.hpp"
 
 #include <filesystem>
 #include <map>
@@ -8,11 +9,34 @@
 
 namespace unidex {
 
+enum class PublicationBackend {
+    NativeNoReplace,
+    ReservedDirectory
+};
+
+enum class WriterManagementStrategy {
+    Direct,
+    BufferedSpool
+};
+
 struct PartitionManagerOptions {
 
     std::filesystem::path output_directory;
 
     std::size_t maximum_open_files = 128;
+
+    // Development/testing override. The default automatically
+    // selects the appropriate filesystem backend.
+    bool force_reserved_directory_publication = false;
+
+    WriterManagementStrategy writer_strategy =
+        WriterManagementStrategy::Direct;
+
+    std::size_t buffer_memory_bytes =
+        128ULL * 1024ULL * 1024ULL;
+
+    std::size_t partition_buffer_bytes =
+        256ULL * 1024ULL;
 };
 
 class PartitionManager {
@@ -41,13 +65,23 @@ public:
         const OutputBundle& bundle
     );
 
+    // Permanently close an existing output partition.
+    // Its files and statistics remain available for validation.
+    void retire(const PartitionIdentity& identity);
+
+    std::size_t retired_partition_count() const noexcept;
+
+    std::size_t peak_open_files() const noexcept;
+
     void finalize();
 
-    void validate_outputs() const;
+    void validate_outputs();
 
     void publish();
 
     bool published() const noexcept;
+
+    const char* publication_backend_name() const noexcept;
 
     bool finalized() const noexcept;
 
@@ -72,7 +106,22 @@ private:
             staged_paths;
 
         std::unique_ptr<PartitionWriter> writer;
+
+        std::uint64_t bundles = 0;
+
+        std::uint64_t records = 0;
+
+        bool writer_closed = false;
+
+        bool retired = false;
     };
+
+    void close_partition(
+        const PartitionIdentity& identity,
+        ActivePartition& partition
+    );
+
+    std::unique_ptr<MolecularSpool> spool_;
 
     PartitionManagerOptions options_;
 
@@ -91,6 +140,15 @@ private:
     > partitions_;
 
     std::size_t open_files_ = 0;
+
+    std::size_t peak_open_files_ = 0;
+
+    std::size_t retired_partitions_ = 0;
+
+    PublicationBackend publication_backend_ =
+        PublicationBackend::NativeNoReplace;
+
+    bool validated_ = false;
 
     bool published_ = false;
 

@@ -1013,6 +1013,8 @@ CompiledAssayDefinition compile_assay(
             } else if (type == "insert") {
 
                 supported.insert("end");
+
+                supported.insert("length");
             }
 
             check_keys(
@@ -1121,6 +1123,13 @@ CompiledAssayDefinition compile_assay(
                 );
 
             } else if (type == "insert") {
+
+                require(
+                    !component.contains("length")
+                    || component.at("length") == "remaining",
+
+                    "Executable insert length must be remaining"
+                );
 
                 entry.type =
                     ReadComponentType::Insert;

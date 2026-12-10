@@ -1,0 +1,20 @@
+#pragma once
+
+#include "unidex/configuration.hpp"
+
+#include <cstdint>
+
+namespace unidex {
+
+// Development-stage serial execution.
+//
+// Resolve configuration, discover input, perform
+// physical preflight, execute the assay, validate
+// outputs and publish the completed run.
+
+nlohmann::json execute_serial(
+    const MergedRun& merged,
+    std::uint64_t max_records_per_group = 0
+);
+
+} // namespace unidex

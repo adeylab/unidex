@@ -161,7 +161,13 @@
         "atomic_publish": true,
         "validate_output": true,
         "overwrite_existing": false,
-        "max_open_files": 128
+        "max_open_files": 128,
+        "writer_management": {
+            "_comment": "General computational settings for output partition management.",
+            "strategy": "direct",
+            "buffer_memory_mb": 128,
+            "partition_buffer_kb": 256
+        }
     },
     "read_names": {
         "_comment": "Default to the established UniDex FASTQ naming convention.",

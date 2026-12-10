@@ -28,10 +28,16 @@ public:
 
     explicit ManifestReader(
         InputManifest manifest,
-        const BundleReaderOptions& options = {}
+        const BundleReaderOptions& options = {},
+        std::uint64_t max_records_per_group = 0
     )
         : manifest_(std::move(manifest)),
-          options_(options)
+          options_(options),
+          max_records_per_group_(max_records_per_group),
+          group_completion_(
+              manifest_.groups.size(),
+              "not_started"
+          )
     {
     }
 
@@ -45,7 +51,29 @@ public:
 
             try {
 
+                if (
+                    reader_
+                    && max_records_per_group_
+                    && reader_->bundles_read()
+                        >= max_records_per_group_
+                ) {
+
+                    group_completion_.at(group_index_) =
+                        "limit_reached";
+
+                    ++capped_groups_;
+
+                    reader_.reset();
+
+                    ++group_index_;
+
+                    continue;
+                }
+
                 if (!reader_) {
+
+                    group_completion_.at(group_index_) =
+                        "reading";
 
                     reader_ =
                         std::make_unique<BundleReader>(
@@ -76,6 +104,11 @@ public:
 
                 // Release the completed physical inputs
                 // before opening the next group.
+
+                group_completion_.at(group_index_) =
+                    "eof";
+
+                ++exhausted_groups_;
 
                 reader_.reset();
 
@@ -110,6 +143,22 @@ public:
     }
 
 
+    const std::vector<std::string>&
+    group_completion() const noexcept
+    {
+        return group_completion_;
+    }
+
+    std::size_t capped_groups() const noexcept
+    {
+        return capped_groups_;
+    }
+
+    std::size_t exhausted_groups() const noexcept
+    {
+        return exhausted_groups_;
+    }
+
 private:
 
     InputManifest manifest_;
@@ -121,6 +170,14 @@ private:
     std::size_t group_index_ = 0;
 
     std::uint64_t count_ = 0;
+
+    std::uint64_t max_records_per_group_ = 0;
+
+    std::vector<std::string> group_completion_;
+
+    std::size_t capped_groups_ = 0;
+
+    std::size_t exhausted_groups_ = 0;
 };
 
 }  // namespace unidex

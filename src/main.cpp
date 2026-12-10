@@ -7,6 +7,7 @@
 #include "unidex/input_inspection.hpp"
 #include "unidex/input_discovery.hpp"
 #include "unidex/input_preflight.hpp"
+#include "unidex/serial_execution.hpp"
 
 #include <filesystem>
 #include <stdexcept>
@@ -94,6 +95,10 @@ int main(int argc, char** argv)
     bool discover_input = false;
     bool preflight_input = false;
 
+    bool execute = false;
+
+    std::uint64_t max_records_per_group = 0;
+
     std::uint64_t preflight_records = 1000;
     std::size_t preflight_workers = 4;
     std::size_t preflight_max_groups = 0;
@@ -178,6 +183,25 @@ int main(int argc, char** argv)
     preflight_option->excludes(resolve_config_option);
     preflight_option->excludes(validate_config_option);
     preflight_option->excludes(architecture_option);
+
+    auto* execute_option = app.add_flag(
+        "--execute",
+        execute,
+        "Execute the validated serial demultiplexing pipeline"
+    )->needs(run_config_option);
+
+    execute_option->excludes(show_config_option);
+    execute_option->excludes(resolve_config_option);
+    execute_option->excludes(validate_config_option);
+    execute_option->excludes(architecture_option);
+    execute_option->excludes(discovery_option);
+    execute_option->excludes(preflight_option);
+
+    app.add_option(
+        "--max-reads-per-group",
+        max_records_per_group,
+        "Development only: limit records per physical input group"
+    )->check(CLI::PositiveNumber)->needs(execute_option);
 
     app.add_option(
         "--preflight-records",
@@ -467,12 +491,12 @@ int main(int argc, char** argv)
                 && !show_architecture
                 && !discover_input
                 && !preflight_input
+                && !execute
             ) {
 
                 throw std::runtime_error(
-                    "Demultiplexing is not implemented yet. "
-                    "Use --show-config to inspect the "
-                    "merged configuration."
+                    "Use --execute to run demultiplexing "
+                    "or --show-config to inspect configuration."
                 );
             }
 
@@ -490,6 +514,29 @@ int main(int argc, char** argv)
                     run_config,
                     overrides
                 );
+
+            if (execute) {
+
+                if (!index_directory.empty()) {
+
+                    throw std::runtime_error(
+                        "For execution, configure the index "
+                        "directory in the run JSON"
+                    );
+                }
+
+                const auto report =
+                    unidex::execute_serial(
+                        merged,
+                        max_records_per_group
+                    );
+
+                std::cout
+                    << report.dump(4)
+                    << '\n';
+
+                return EXIT_SUCCESS;
+            }
 
             if (preflight_input) {
 
@@ -790,8 +837,10 @@ int main(int argc, char** argv)
         nlohmann::json info = {
             {"program", "UniDex"},
             {"version", UNIDEX_VERSION},
-            {"development_phase", "initial_framework"},
-            {"demultiplexing_implemented", false},
+            {"development_phase", "serial_execution"},
+            {"demultiplexing_implemented", true},
+            {"execution_engine", "serial"},
+            {"parallel_execution_implemented", false},
             {"compiler", __VERSION__},
             {"cpp_standard", __cplusplus},
             {"htslib_version", hts_version()},

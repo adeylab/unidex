@@ -66,7 +66,10 @@ add_library(
     src/input_discovery.cpp
     src/ultima_discovery.cpp
     src/input_preflight.cpp
+    src/serial_execution.cpp
     src/output_record.cpp
+    src/bundle_codec.cpp
+    src/molecular_spool.cpp
     src/barcode_representation.cpp
     src/output_assembler.cpp
     src/partition_router.cpp
@@ -169,6 +172,8 @@ if(BUILD_TESTING)
         tests/unit/test_output_assembler.cpp
         tests/unit/test_partition_router.cpp
         tests/unit/test_partition_manager.cpp
+    tests/unit/test_bundle_codec.cpp
+    tests/unit/test_molecular_spool.cpp
         tests/unit/test_output_compiler.cpp
         tests/unit/test_barcode_matcher.cpp
         tests/unit/test_precomputed_barcode_matcher.cpp
@@ -295,5 +300,18 @@ add_executable(unidex_generic_output_cram_pilot
 
 target_link_libraries(
     unidex_generic_output_cram_pilot
+    PRIVATE unidex_core
+)
+
+
+# Development-only molecular spool codec benchmark.
+
+add_executable(
+    unidex_bundle_codec_benchmark
+    benchmarks/bundle_codec_benchmark.cpp
+)
+
+target_link_libraries(
+    unidex_bundle_codec_benchmark
     PRIVATE unidex_core
 )

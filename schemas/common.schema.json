@@ -2177,6 +2177,31 @@
                 "max_open_files": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "writer_management": {
+                    "type": "object",
+                    "properties": {
+                        "strategy": {
+                            "enum": [
+                                "direct",
+                                "buffered_spool"
+                            ]
+                        },
+                        "buffer_memory_mb": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65536
+                        },
+                        "partition_buffer_kb": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 67108864
+                        }
+                    },
+                    "patternProperties": {
+                        "^_comment": {}
+                    },
+                    "additionalProperties": false
                 }
             },
             "patternProperties": {

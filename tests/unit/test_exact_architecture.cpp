@@ -484,3 +484,171 @@ TEST_CASE(
 
     REQUIRE(exact_count > 0);
 }
+
+
+TEST_CASE(
+    "Exact parser supports provably safe small budgets",
+    "[exact_architecture][parser][complexity]"
+)
+{
+    JointParserOptions options;
+
+    options.maximum_candidate_extensions = 2;
+
+    JointReadParser parser({
+
+        fixed_component(
+            "discard",
+            ReadComponentType::Discard,
+            4
+        ),
+
+        insert_component()
+
+    }, options);
+
+    const std::string read = "ACGTCCCC";
+
+    const auto fast = parser.parse(read);
+    const auto full = parser.parse_full(read);
+
+    REQUIRE(fast.assigned());
+    REQUIRE(fast.used_exact_fast_path);
+
+    CHECK(full.candidate_extensions == 2);
+
+    compare_results(fast, full);
+}
+
+
+TEST_CASE(
+    "Exact path cannot bypass alternative extension costs",
+    "[exact_architecture][parser][complexity]"
+)
+{
+    JointParserOptions options;
+
+    options.maximum_candidate_extensions = 2;
+
+    JointReadParser parser({
+
+        adapter_component(
+            "adapter",
+            {"ACGT"},
+            1
+        ),
+
+        insert_component()
+
+    }, options);
+
+    const std::string read = "ACGTCCCC";
+
+    const auto fast = parser.parse(read);
+    const auto full = parser.parse_full(read);
+
+    REQUIRE_FALSE(fast.used_exact_fast_path);
+
+    REQUIRE(
+        full.status
+        == ReadParseStatus::ComplexityLimit
+    );
+
+    compare_results(fast, full);
+}
+
+
+TEST_CASE(
+    "Exact parser preserves outcomes across complexity budgets",
+    "[exact_architecture][parser][complexity]"
+)
+{
+    const std::string read = "ACGTCCCC";
+
+    for (
+        std::size_t budget = 1;
+        budget <= 20;
+        ++budget
+    ) {
+
+        INFO("Complexity budget: " << budget);
+
+        JointParserOptions options;
+
+        options.maximum_candidate_extensions =
+            budget;
+
+        JointReadParser parser({
+
+            adapter_component(
+                "adapter",
+                {"ACGT"},
+                1
+            ),
+
+            insert_component()
+
+        }, options);
+
+        const auto fast = parser.parse(read);
+        const auto full = parser.parse_full(read);
+
+        compare_results(fast, full);
+
+        if (fast.used_exact_fast_path) {
+
+            REQUIRE(full.assigned());
+
+            CHECK(full.candidate_extensions <= budget);
+        }
+    }
+}
+
+
+TEST_CASE(
+    "Structural parser rejects partial required adapters",
+    "[exact_architecture][parser]"
+)
+{
+    AdapterMatcherOptions options;
+
+    options.metric = BarcodeDistanceMetric::Edit;
+
+    options.maximum_distance = 1;
+
+    options.minimum_overlap = 4;
+
+    options.allow_terminal_partial = true;
+
+    ReadComponent component;
+
+    component.id = "required_adapter";
+
+    component.type = ReadComponentType::Adapter;
+
+    component.adapter_matcher =
+        std::make_shared<AdapterMatcher>(
+            std::vector<std::string>{"ACGTACGT"},
+            options
+        );
+
+    CHECK_THROWS(
+        JointReadParser(
+            {component, insert_component()}
+        )
+    );
+}
+
+
+TEST_CASE(
+    "Exact and full parsers reject invalid start positions",
+    "[exact_architecture][parser]"
+)
+{
+    const auto parser = ultima_parser();
+
+    const std::string read = "ACGT";
+
+    CHECK_THROWS(parser.parse(read, 5));
+    CHECK_THROWS(parser.parse_full(read, 5));
+}
