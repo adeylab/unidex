@@ -164,7 +164,10 @@ PartitionRouter::PartitionRouter(
             continue;
         }
 
-        if (!mode.barcodes.contains(role)) {
+        if (
+            role != "sample"
+            && !mode.barcodes.contains(role)
+        ) {
 
             throw std::invalid_argument(
                 "Unknown partition role: " + role

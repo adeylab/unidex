@@ -890,6 +890,13 @@
                 "source": {
                     "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode_source"
                 },
+                "compatible_indexes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/index_selection"
+                    },
+                    "uniqueItems": true
+                },
                 "indexes": {
                     "type": "array",
                     "items": {
@@ -1925,11 +1932,77 @@
                 "barcode"
             ]
         },
+        "annotation_rule": {
+            "type": "object",
+            "properties": {
+                "sample_id": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "barcodes": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^_comment": {},
+                        "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "uniqueItems": true
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "patternProperties": {
+                "^_comment": {}
+            },
+            "additionalProperties": false,
+            "required": [
+                "sample_id",
+                "barcodes"
+            ]
+        },
         "annotations": {
             "type": "object",
             "properties": {
                 "enabled": {
                     "type": "boolean"
+                },
+                "rules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/annotation_rule"
+                    }
+                },
+                "legacy_assignments": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^_comment": {},
+                        "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                            "type": "string",
+                            "minLength": 1
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "samples": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^_comment": {},
+                        "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                            "type": "object",
+                            "patternProperties": {
+                                "^_comment": {},
+                                "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                                    "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/barcode"
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 },
                 "file": {
                     "anyOf": [
@@ -1975,6 +2048,7 @@
                     "enum": [
                         "barcode",
                         "barcode_combination",
+                        "sample",
                         "annotation",
                         "umi",
                         "metadata",

@@ -8,6 +8,11 @@
 #include "unidex/input_discovery.hpp"
 #include "unidex/input_preflight.hpp"
 #include "unidex/serial_execution.hpp"
+#include "unidex/assay_compiler.hpp"
+#include "unidex/molecular_qualification.hpp"
+#include "unidex/output_compiler.hpp"
+#include "unidex/partition_router.hpp"
+#include <chrono>
 
 #include <filesystem>
 #include <stdexcept>
@@ -37,17 +42,11 @@ extern char** environ;
 
 namespace {
 
-int execute_reporting_process(
-    const std::string& executable,
-    const std::string& script,
-    const std::string& directory
+int execute_helper_process(
+    std::vector<std::string> arguments
 )
 {
-    std::vector<std::string> arguments = {
-        executable,
-        script,
-        directory
-    };
+    const auto executable = arguments.front();
 
     std::vector<char*> argv;
 
@@ -121,6 +120,27 @@ int execute_reporting_process(
     }
 
     return -1;
+}
+
+int execute_reporting_process(
+    const std::string& executable,
+    const std::string& script,
+    const std::string& directory
+)
+{
+    return execute_helper_process({
+        executable, script, directory
+    });
+}
+
+std::string python_executable()
+{
+    const char* value =
+        std::getenv("UNIDEX_PYTHON");
+
+    return value && *value
+        ? value
+        : "python3";
 }
 
 } // anonymous namespace
@@ -204,6 +224,20 @@ int main(int argc, char** argv)
 
     std::string mode_info;
     std::string run_config;
+
+    std::vector<std::string> run_configs;
+
+    std::string qualify_mode;
+
+    std::string qualification_output;
+
+    std::string combined_run_name;
+
+    int qualification_samples = 20000;
+
+    bool compile_mode = false;
+
+    std::size_t synthetic_molecules = 0;
     std::string global_config;
     std::string modes_directory;
 
@@ -223,9 +257,49 @@ int main(int argc, char** argv)
 
     auto* run_config_option = app.add_option(
         "--run-config",
-        run_config,
-        "Run configuration JSON"
+        run_configs,
+        "One or more run configuration JSON files"
+    )->expected(1, -1);
+
+    auto* qualification_option = app.add_option(
+        "--qualify-mode",
+        qualify_mode,
+        "Qualify an assay mode or mode JSON path"
     );
+
+    app.add_option(
+        "--qualification-output",
+        qualification_output,
+        "Qualification output directory"
+    )->needs(qualification_option);
+
+    app.add_option(
+        "--qualification-samples",
+        qualification_samples,
+        "Simulations per barcode error model"
+    )->check(CLI::PositiveNumber)
+      ->needs(qualification_option);
+
+    app.add_option(
+        "--combined-run-name",
+        combined_run_name,
+        "Override aggregated run name"
+    )->needs(run_config_option);
+
+    auto* compile_option = app.add_flag(
+        "--compile-mode",
+        compile_mode,
+        "Compile assay without opening sequencing input"
+    )->needs(run_config_option);
+
+    app.add_option(
+        "--synthetic-molecules",
+        synthetic_molecules,
+        "Synthetic molecular tests per scenario"
+    )->check(CLI::PositiveNumber)
+      ->needs(compile_option);
+
+
 
     auto* show_config_option = app.add_flag(
         "--show-config",
@@ -294,6 +368,14 @@ int main(int argc, char** argv)
     execute_option->excludes(architecture_option);
     execute_option->excludes(discovery_option);
     execute_option->excludes(preflight_option);
+
+    compile_option->excludes(execute_option);
+    compile_option->excludes(show_config_option);
+    compile_option->excludes(resolve_config_option);
+    compile_option->excludes(validate_config_option);
+    compile_option->excludes(architecture_option);
+    compile_option->excludes(discovery_option);
+    compile_option->excludes(preflight_option);
 
     app.add_option(
         "--max-reads-per-group",
@@ -398,6 +480,7 @@ int main(int argc, char** argv)
         info_option,
         list_modes_option,
         mode_info_option,
+        qualification_option,
         run_config_option
     };
 
@@ -410,6 +493,11 @@ int main(int argc, char** argv)
     }
 
     CLI11_PARSE(app, argc, argv);
+
+    if (!run_configs.empty()) {
+
+        run_config = run_configs.front();
+    }
 
     if (!inspect_fastq_specs.empty()) {
 
@@ -511,6 +599,7 @@ int main(int argc, char** argv)
         list_modes
         || !mode_info.empty()
         || !run_config.empty()
+        || !qualify_mode.empty()
     ) {
 
         try {
@@ -536,6 +625,138 @@ int main(int argc, char** argv)
             unidex::ConfigurationResolver resolver(
                 paths
             );
+
+            if (!qualify_mode.empty()) {
+
+                const auto script =
+                    paths.installation_root
+                    / "qualification"
+                    / "qualify_mode.py";
+
+                std::vector<std::string> args = {
+
+                    python_executable(),
+                    script.string(),
+                    qualify_mode,
+                    "--unidex",
+                    fs::canonical("/proc/self/exe").string(),
+                    "--modes-dir",
+                    resolver.paths().modes_directory.string(),
+                    "--global-config",
+                    resolver.paths().global_config.string(),
+                    "--samples",
+                    std::to_string(qualification_samples)
+                };
+
+                if (!qualification_output.empty()) {
+
+                    args.push_back("--output");
+                    args.push_back(qualification_output);
+                }
+
+                return execute_helper_process(args) == 0
+                    ? EXIT_SUCCESS
+                    : EXIT_FAILURE;
+            }
+
+            bool prepare_config =
+                run_configs.size() > 1;
+
+            if (run_configs.size() == 1) {
+
+                const auto original =
+                    unidex::load_json_file(run_config);
+
+                const auto annotations =
+                    original.value(
+                        "annotations",
+                        nlohmann::json::object()
+                    );
+
+                prepare_config =
+                    original.contains("sample_id")
+                    || (
+                        annotations.value("enabled", false)
+                        && (
+                            annotations.contains("samples")
+                            || (
+                                annotations.contains("file")
+                                && !annotations.at("file").is_null()
+                                && !annotations.contains(
+                                    "legacy_assignments"
+                                )
+                            )
+                        )
+                    );
+            }
+
+            if (prepare_config) {
+
+                const auto stamp =
+                    std::chrono::system_clock::now()
+                        .time_since_epoch().count();
+
+                const auto generated =
+                    fs::absolute(run_config)
+                        .parent_path()
+                    / (
+                        fs::path(run_config).stem().string()
+                        + ".combined."
+                        + std::to_string(stamp)
+                        + ".json"
+                    );
+
+                std::vector<std::string> args = {
+
+                    python_executable(),
+
+                    (
+                        paths.installation_root
+                        / "configuration"
+                        / "aggregate_runs.py"
+                    ).string()
+                };
+
+                for (const auto& config : run_configs) {
+
+                    args.push_back(
+                        fs::absolute(config).string()
+                    );
+                }
+
+                args.insert(args.end(), {
+
+                    "--output", generated.string(),
+
+                    "--unidex",
+                    fs::canonical("/proc/self/exe").string(),
+
+                    "--modes-dir",
+                    resolver.paths().modes_directory.string(),
+
+                    "--global-config",
+                    resolver.paths().global_config.string()
+                });
+
+                if (!combined_run_name.empty()) {
+
+                    args.push_back("--run-name");
+                    args.push_back(combined_run_name);
+                }
+
+                if (execute_helper_process(args) != 0) {
+
+                    throw std::runtime_error(
+                        "Run configuration aggregation failed"
+                    );
+                }
+
+                run_config = generated.string();
+
+                std::cerr
+                    << "UniDex: Using generated configuration: "
+                    << run_config << '\n';
+            }
 
             if (list_modes) {
 
@@ -590,6 +811,7 @@ int main(int argc, char** argv)
                 && !discover_input
                 && !preflight_input
                 && !execute
+                && !compile_mode
             ) {
 
                 throw std::runtime_error(
@@ -612,6 +834,76 @@ int main(int argc, char** argv)
                     run_config,
                     overrides
                 );
+
+            if (compile_mode) {
+
+                const auto resolved =
+                    unidex::resolve_configuration(
+                        merged, index_directory
+                    );
+
+                const auto validation =
+                    unidex::validate_configuration(
+                        resolved
+                    );
+
+                if (!validation.passed()) {
+
+                    throw std::runtime_error(
+                        validation.summary().dump(2)
+                    );
+                }
+
+                nlohmann::json modes =
+                    nlohmann::json::array();
+
+                for (const auto& mode : resolved.modes) {
+
+                    unidex::AssayCompilerOptions compiler;
+
+                    if (synthetic_molecules) {
+
+                        compiler.allowed_read_groups.insert(
+                            "QUALIFICATION_RG"
+                        );
+                    }
+
+                    const auto assay =
+                        unidex::compile_assay(mode, compiler);
+
+                    unidex::OutputAssembler assembler(
+                        resolved.name, mode
+                    );
+
+                    unidex::PartitionRouter router(
+                        resolved.name, mode
+                    );
+
+                    auto detail =
+                        unidex::describe_compiled_assay(
+                            assay
+                        );
+
+                    if (synthetic_molecules) {
+
+                        detail["molecular_qualification"] =
+                            unidex::qualify_molecules(
+                                mode,
+                                synthetic_molecules
+                            );
+                    }
+
+                    modes.push_back(std::move(detail));
+                }
+
+                std::cout << nlohmann::json({
+                    {"passed", true},
+                    {"scope", "assay_assembler_router_compilation"},
+                    {"modes", modes}
+                }).dump(4) << '\n';
+
+                return EXIT_SUCCESS;
+            }
 
             if (execute) {
 

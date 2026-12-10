@@ -374,6 +374,12 @@ define("index_selection", {
 
 define("barcode", obj({
     "source": ref("barcode_source"),
+
+    "compatible_indexes": array(
+        ref("index_selection"),
+        unique=True
+    ),
+
     "indexes": array(
         ref("index_selection"),
         unique=True
@@ -646,8 +652,16 @@ define("annotation_key", obj({
     "representation": REPRESENTATION
 }, required=("barcode",)))
 
+define("annotation_rule", obj({
+    "sample_id": S,
+    "barcodes": mapping(UNIQUE_STRINGS)
+}, required=("sample_id", "barcodes")))
+
 define("annotations", obj({
     "enabled": B,
+    "rules": array(ref("annotation_rule")),
+    "legacy_assignments": mapping(S),
+    "samples": mapping(mapping(ref("barcode"))),
     "file": NS,
     "match_by": array(
         ref("annotation_key"),
@@ -667,6 +681,7 @@ define("alignment_tag", obj({
     "source": enum(
         "barcode",
         "barcode_combination",
+        "sample",
         "annotation",
         "umi",
         "metadata",

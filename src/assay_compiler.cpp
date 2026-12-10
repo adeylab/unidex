@@ -740,15 +740,6 @@ CompiledAssayDefinition compile_assay(
     const auto& input =
         config.at("input");
 
-    require(
-        !config.value(
-            "annotations", Json::object()
-        ).value("enabled", false),
-
-        "Annotations are not yet supported "
-        "by executable assay compilation"
-    );
-
     const auto required_streams =
         input.at("required_streams")
             .get<std::vector<std::string>>();

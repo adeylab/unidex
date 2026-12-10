@@ -1,4 +1,5 @@
 #include "unidex/serial_execution.hpp"
+#include "unidex/barcode_assessment.hpp"
 #include "unidex/ordered_pipeline.hpp"
 #include "unidex/qc_collector.hpp"
 #include "unidex/notifications.hpp"
@@ -365,18 +366,6 @@ void check_mode_execution_scope(
         );
     }
 
-    if (
-        config.contains("annotations")
-        && config.at("annotations").value(
-            "enabled", false
-        )
-    ) {
-
-        throw std::runtime_error(
-            "Execution-level sample annotations "
-            "are not implemented yet"
-        );
-    }
 }
 
 
@@ -470,6 +459,11 @@ struct ModeContext {
 
     ModeQc qc;
 
+    std::map<std::string, std::uint64_t>
+        sample_counts;
+
+    bool sample_counts_enabled = false;
+
     bool retire_by_pcr = false;
 
     std::uint64_t matched = 0;
@@ -508,7 +502,19 @@ struct ModeContext {
               )
           )
     {
+        sample_counts_enabled =
+            mode.configuration
+                .value("annotations", Json::object())
+                .value("enabled", false)
+            && mode.configuration
+                .value("qc", Json::object())
+                .value("enabled", true)
+            && mode.configuration
+                .value("qc", Json::object())
+                .value("sample_counts", true);
+
         if (!ultima) {
+
             return;
         }
 
@@ -567,6 +573,19 @@ Json execute_serial(
     }
 
     check_execution_scope(resolved);
+
+    const auto barcode_assessment =
+        assess_run_barcodes(resolved);
+
+    for (const auto& warning :
+        barcode_assessment.at("warnings")
+    ) {
+
+        std::cerr
+            << "UniDex WARNING: "
+            << warning.get<std::string>()
+            << '\n';
+    }
 
     const auto& mode =
         resolved.modes.front();
@@ -980,10 +999,41 @@ Json execute_serial(
 
     // Preserve startup provenance before processing.
 
+    const auto supplied_configuration =
+        load_json_file(merged.source_file);
+
+    auto archived_run_configuration =
+        supplied_configuration;
+
+    if (
+        supplied_configuration.contains(
+            "_comment_user_run_config"
+        )
+    ) {
+
+        archived_run_configuration =
+            supplied_configuration.at(
+                "_comment_user_run_config"
+            );
+
+    }
+
+    write_json(
+        partitions.staging_directory()
+            / "_unidex_run_config.json",
+        archived_run_configuration
+    );
+
     write_json(
         partitions.staging_directory()
             / "_unidex_resolved_config.json",
         resolved.summary(true)
+    );
+
+    write_json(
+        partitions.staging_directory()
+            / "_unidex_barcode_assessment.json",
+        barcode_assessment
     );
 
     write_json(
@@ -1965,6 +2015,11 @@ Json execute_serial(
 
         context.qc.observe_emission(result);
 
+        if (context.sample_counts_enabled) {
+
+            ++context.sample_counts[assembled.sample];
+        }
+
         const auto records =
             assembled.bundle.second
             ? std::uint64_t{2}
@@ -2485,8 +2540,68 @@ Json execute_serial(
 
     for (const auto& context : contexts) {
 
+        auto detail = context->qc.summary();
+
+        if (context->sample_counts_enabled) {
+
+            std::uint64_t total = 0;
+
+            for (
+                const auto& [sample, count]
+                : context->sample_counts
+            ) {
+
+                total += count;
+            }
+
+            if (total != context->emitted) {
+
+                throw std::runtime_error(
+                    "Sample count accounting mismatch"
+                );
+            }
+
+            const auto found =
+                context->sample_counts.find(
+                    "unassigned"
+                );
+
+            const auto unassigned =
+                found == context->sample_counts.end()
+                ? std::uint64_t{0}
+                : found->second;
+
+            detail["sample_statistics"] = {
+
+                {"enabled", true},
+
+                {"population", "emitted_molecular_bundles"},
+
+                {"total", total},
+
+                {"assigned_to_sample",
+                    total - unassigned},
+
+                {"unassigned", unassigned},
+
+                {"unassigned_fraction",
+                    total
+                    ? Json(double(unassigned) / total)
+                    : Json(nullptr)},
+
+                {"sample_counts",
+                    context->sample_counts}
+            };
+
+        } else {
+
+            detail["sample_statistics"] = {
+                {"enabled", false}
+            };
+        }
+
         molecular_qc["modes"][context->name] =
-            context->qc.summary();
+            std::move(detail);
     }
 
     write_json(

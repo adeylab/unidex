@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/barcode_combination.hpp"
+#include "unidex/sample_annotation.hpp"
 #include "unidex/output_counter.hpp"
 #include "unidex/output_template.hpp"
 #include "unidex/unified_output_writer.hpp"
@@ -16,6 +17,8 @@ namespace unidex {
 struct AssembledOutput {
 
     OutputBundle bundle;
+
+    std::string sample;
 
     std::string mode;
 
@@ -56,7 +59,8 @@ private:
     enum class TagSource {
         Barcode,
         BarcodeCombination,
-        Constant
+        Constant,
+        Sample
     };
 
     struct TagBinding {
@@ -84,6 +88,8 @@ private:
     std::string mode_;
 
     BarcodeRepresentationResolver resolver_;
+
+    SampleAnnotation annotation_;
 
     OutputLayout layout_ =
         OutputLayout::SingleEnd;

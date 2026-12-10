@@ -81,7 +81,8 @@ OutputAssembler::OutputAssembler(
 )
     : run_(run),
       mode_(mode.name),
-      resolver_(mode)
+      resolver_(mode),
+      annotation_(mode)
 {
     const auto& config = mode.configuration;
 
@@ -113,16 +114,6 @@ OutputAssembler::OutputAssembler(
         );
     }
 
-    if (
-        config.contains("annotations")
-        && config.at("annotations")
-            .value("enabled", false)
-    ) {
-
-        throw std::invalid_argument(
-            "Annotation output is not implemented yet"
-        );
-    }
 
     barcode_order_ = names.value(
         "barcode_order",
@@ -190,7 +181,8 @@ OutputAssembler::OutputAssembler(
             "counter",
             "original_name",
             "mode",
-            "run"
+            "run",
+            "sample"
         }
     );
 
@@ -255,6 +247,17 @@ OutputAssembler::OutputAssembler(
 
     for (const auto& role : partition_roles_) {
 
+        if (role == "sample") {
+
+            if (!annotation_.enabled()) {
+                throw std::invalid_argument(
+                    "Sample partitioning requires annotations"
+                );
+            }
+
+            continue;
+        }
+
         if (
             role != "mode"
             && !resolver_.has_role(role)
@@ -306,6 +309,23 @@ OutputAssembler::OutputAssembler(
             binding.constant =
                 definition.at("value")
                     .get<std::string>();
+
+        } else if (
+            source == "sample"
+            || source == "annotation"
+        ) {
+
+            if (
+                !annotation_.enabled()
+                || tag == "RG"
+            ) {
+                throw std::invalid_argument(
+                    "Sample tag requires annotations "
+                    "and cannot use RG"
+                );
+            }
+
+            binding.source = TagSource::Sample;
 
         } else if (source == "barcode") {
 
@@ -464,6 +484,8 @@ AssembledOutput OutputAssembler::assemble(
 
     assembled.mode = mode_;
 
+    assembled.sample = annotation_.assign(result);
+
     assembled.barcode_identity =
         barcode_combination_key(
             result,
@@ -501,7 +523,9 @@ AssembledOutput OutputAssembler::assemble(
 
             {"mode", mode_},
 
-            {"run", run_}
+            {"run", run_},
+
+            {"sample", assembled.sample}
         });
 
     for (const auto& role : partition_roles_) {
@@ -514,6 +538,16 @@ AssembledOutput OutputAssembler::assemble(
 
             assembled.partition_values.emplace(
                 role, mode_
+            );
+
+        } else if (role == "sample") {
+
+            assembled.partition_key.push_back(
+                assembled.sample
+            );
+
+            assembled.partition_values.emplace(
+                role, assembled.sample
             );
 
         } else {
@@ -539,7 +573,9 @@ AssembledOutput OutputAssembler::assemble(
     for (const auto& binding : tags_) {
 
         auto value =
-            render_tag(binding, result);
+            binding.source == TagSource::Sample
+            ? assembled.sample
+            : render_tag(binding, result);
 
         if (binding.tag == "RG") {
 
