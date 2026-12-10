@@ -107,36 +107,111 @@ void check_mode_execution_scope(
     const auto& processing =
         config.at("processing");
 
-    const bool ultima =
-        input.value("platform", std::string("")) == "ultima"
-        && input.at("format") == "cram"
-        && input.at("layout") == "single_end"
-        && input.at("required_streams")
-            == Json::array({"R1"})
-        && output.at("format") == "cram"
-        && config.at("output_reads").size() == 1
-        && config.at("output_reads").contains("R1");
 
-    const bool illumina =
-        input.value("platform", std::string("")) == "illumina"
-        && input.at("format") == "fastq"
-        && input.at("layout") == "paired_end"
-        && config.at("output_reads").size() == 2
-        && config.at("output_reads").contains("R1")
-        && config.at("output_reads").contains("R2")
-        && (
-            output.at("format") == "fastq"
-            || output.at("format") == "bam"
-            || output.at("format") == "cram"
-        );
+    // Physical format and assay output are independent.
 
-    if (!ultima && !illumina) {
+    const auto format =
+        input.at("format").get<std::string>();
+
+    const bool alignment_input =
+        format == "bam" || format == "cram";
+
+    if (format != "fastq" && !alignment_input) {
 
         throw std::runtime_error(
-            "Unsupported serial execution profile: "
-            "expected Ultima single-end CRAM or "
-            "Illumina paired-end FASTQ input"
+            "Unsupported physical input format: "
+            + format
         );
+    }
+
+    const auto layout =
+        input.at("layout").get<std::string>();
+
+    if (
+        layout != "single_end"
+        && layout != "paired_end"
+    ) {
+
+        throw std::runtime_error(
+            "Unsupported physical input layout"
+        );
+    }
+
+    if (
+        alignment_input
+        && (
+            layout != "single_end"
+            || input.at("required_streams").size() != 1
+        )
+    ) {
+
+        throw std::runtime_error(
+            "Paired or multiple-stream alignment input "
+            "requires a future physical reader extension"
+        );
+    }
+
+    if (
+        output.at("format") != "fastq"
+        && output.at("format") != "bam"
+        && output.at("format") != "cram"
+    ) {
+
+        throw std::runtime_error(
+            "Unsupported output format"
+        );
+    }
+
+    // The existing assembler independently validates
+    // configured output reads and their output layout.
+
+    if (
+        input.contains("reverse_complement_streams")
+        && !input.at("reverse_complement_streams").empty()
+    ) {
+
+        throw std::runtime_error(
+            "Physical stream reverse complementation "
+            "is not implemented in this execution engine"
+        );
+    }
+
+    if (input.contains("streams")) {
+
+        for (
+            const auto& [name, source]
+            : input.at("streams").items()
+        ) {
+
+            if (source.is_object()) {
+
+                const auto type =
+                    source.value(
+                        "source", std::string("")
+                    );
+
+                if (
+                    type != (
+                        alignment_input
+                        ? "alignment_sequence"
+                        : "fastq"
+                    )
+                ) {
+
+                    throw std::runtime_error(
+                        "Unsupported physical stream source: "
+                        + name + "/" + type
+                    );
+                }
+
+            } else {
+
+                throw std::runtime_error(
+                    "Explicit physical paths must be "
+                    "provided through input.manifest"
+                );
+            }
+        }
     }
 
     if (
@@ -164,7 +239,7 @@ void check_mode_execution_scope(
         );
     }
 
-    if (ultima) {
+    if (alignment_input) {
 
         const auto alignment =
             input.value("alignment", Json::object());
@@ -538,12 +613,12 @@ Json execute_serial(
         manifest.platform == "ultima"
         && manifest.format == "cram";
 
-    const bool illumina =
-        manifest.platform == "illumina"
-        && manifest.format == "fastq";
+    const bool alignment_input =
+        manifest.format == "bam"
+        || manifest.format == "cram";
 
     if (
-        (!ultima && !illumina)
+        (manifest.format != "fastq" && !alignment_input)
         || manifest.groups.empty()
         || config.at("input").at("platform")
             != manifest.platform
@@ -661,6 +736,38 @@ Json execute_serial(
     std::cerr
         << "UniDex: compiling assay and output settings\n";
 
+    if (alignment_input && !ultima) {
+
+        for (const auto& selected : resolved.modes) {
+
+            for (
+                const auto& [role, barcode]
+                : selected.barcodes
+            ) {
+
+                const auto source =
+                    barcode.configuration.value(
+                        "source", Json::object()
+                    );
+
+                if (
+                    source.value(
+                        "type", std::string("")
+                    ) == "alignment_tag"
+                    && source.value(
+                        "validate_against_manifest", false
+                    )
+                ) {
+
+                    throw std::runtime_error(
+                        "Generic RG manifest validation "
+                        "is not yet supported: " + role
+                    );
+                }
+            }
+        }
+    }
+
     AssayCompilerOptions compiler_options;
 
     compiler_options.allowed_read_groups =
@@ -680,12 +787,58 @@ Json execute_serial(
 
     for (const auto& selected : resolved.modes) {
 
+        // Generic alignment header metadata.
+
+        auto mode_output_options = output_options;
+
+        if (alignment_input && !ultima) {
+
+            std::set<std::string> declared_groups;
+
+            for (const auto& group : preflight.at("groups")) {
+
+                for (
+                    const auto& rg
+                    : group.at("header_read_groups")
+                ) {
+
+                    declared_groups.insert(
+                        rg.get<std::string>()
+                    );
+                }
+            }
+
+            for (
+                const auto& [role, barcode]
+                : selected.barcodes
+            ) {
+
+                const auto source =
+                    barcode.configuration.value(
+                        "source", Json::object()
+                    );
+
+                if (
+                    source.value(
+                        "type", std::string("")
+                    ) == "alignment_tag"
+                    && source.value(
+                        "tag", std::string("")
+                    ) == "RG"
+                ) {
+
+                    mode_output_options.metadata_values[role] =
+                        declared_groups;
+                }
+            }
+        }
+
         contexts.push_back(
             std::make_unique<ModeContext>(
                 resolved.name,
                 selected,
                 compiler_options,
-                output_options,
+                mode_output_options,
                 ultima
             )
         );
@@ -1088,10 +1241,12 @@ Json execute_serial(
     auto eligible_for_assay =
         [&](const ManifestBundle& item)
     {
-        if (ultima) {
+        if (alignment_input) {
 
             const auto& record =
-                item.bundle.streams.at("R1");
+                item.bundle.streams.at(
+                    manifest.required_streams.front()
+                );
 
             const auto flags =
                 record.alignment_flags;
@@ -1107,13 +1262,16 @@ Json execute_serial(
             }
 
             if (
-                !record.read_group
-                || *record.read_group
+                ultima
+                && (
+                    !record.read_group
+                    || *record.read_group
                     != expected_rg(
                         manifest.groups.at(
                             item.input_group_index
                         )
                     )
+                )
             ) {
 
                 return false;
@@ -1473,10 +1631,12 @@ Json execute_serial(
 
         std::string identifier;
 
-        if (ultima) {
+        if (alignment_input) {
 
             const auto& record =
-                input.bundle.streams.at("R1");
+                input.bundle.streams.at(
+                    manifest.required_streams.front()
+                );
 
             const auto flags =
                 record.alignment_flags;
@@ -1500,22 +1660,25 @@ Json execute_serial(
                 );
             }
 
-            const auto& group =
-                manifest.groups.at(
-                    input.input_group_index
-                );
+            if (ultima) {
 
-            identifier = expected_rg(group);
+                const auto& group =
+                    manifest.groups.at(
+                        input.input_group_index
+                    );
 
-            if (
-                !record.read_group
-                || *record.read_group != identifier
-            ) {
+                identifier = expected_rg(group);
 
-                throw std::runtime_error(
-                    "Input-specific RG mismatch in "
-                    + input.input_group_id
-                );
+                if (
+                    !record.read_group
+                    || *record.read_group != identifier
+                ) {
+
+                    throw std::runtime_error(
+                        "Input-specific RG mismatch in "
+                        + input.input_group_id
+                    );
+                }
             }
         }
 
@@ -1709,7 +1872,8 @@ Json execute_serial(
         }
 
         if (
-            ultima
+            context.retire_by_pcr
+            && writer_options.format != OutputFormat::Fastq
             && (
                 !assembled.bundle.first.read_group
                 || *assembled.bundle.first.read_group
