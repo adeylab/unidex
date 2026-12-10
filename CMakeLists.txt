@@ -174,6 +174,7 @@ if(BUILD_TESTING)
         tests/unit/test_partition_manager.cpp
     tests/unit/test_bundle_codec.cpp
     tests/unit/test_molecular_spool.cpp
+    tests/unit/test_parallel_batch.cpp
         tests/unit/test_output_compiler.cpp
         tests/unit/test_barcode_matcher.cpp
         tests/unit/test_precomputed_barcode_matcher.cpp
