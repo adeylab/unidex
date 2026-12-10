@@ -87,7 +87,7 @@ def named_assignments(path):
 
         reader = csv.DictReader(
             handle,
-            delimiter="\\t"
+            delimiter="\t"
         )
 
         fields = reader.fieldnames
@@ -197,8 +197,8 @@ def compile_samples(config, command):
             with path.open() as handle:
 
                 first = handle.readline().rstrip(
-                    "\\r\\n"
-                ).split("\\t")
+                    "\r\n"
+                ).split("\t")
 
             if "sample_id" in first:
 

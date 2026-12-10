@@ -56,7 +56,13 @@
         "distance_metric": "edit",
         "max_distance": 1
       },
-      "output_representation": "sequence"
+      "output_representation": "sequence",
+      "compatible_indexes": [
+        "i7_TruLig_plate1",
+        "i7_TruLig_plate2",
+        "i7_TruLig_plate3",
+        "i7_TruLig_plate4"
+      ]
     },
     "TN5": {
       "_comment": "Use the preparation-specific Tn5 indexes supplied by the run configuration.",
@@ -69,7 +75,10 @@
         "distance_metric": "edit",
         "max_distance": 1
       },
-      "output_representation": "sequence"
+      "output_representation": "sequence",
+      "compatible_indexes": [
+        "tn5_ult_plate1"
+      ]
     }
   },
   "adapters": {

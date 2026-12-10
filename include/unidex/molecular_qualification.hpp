@@ -374,11 +374,153 @@ inline nlohmann::json qualify_molecules(
             const auto result =
                 assay.process(bundle);
 
+            auto diagnostic = [&](
+                const std::string& reason
+            ) {
+
+                Json detail = {
+
+                    {"scenario", scenario},
+
+                    {"trial", trial},
+
+                    {"reason", reason},
+
+                    {"status",
+                        assay_status_name(result.status)},
+
+                    {"expected_barcodes",
+                        expected_barcodes},
+
+                    {"expected_outputs",
+                        expected_outputs},
+
+                    {"actual_outputs",
+                        Json::object()},
+
+                    {"input_sequences",
+                        Json::object()},
+
+                    {"actual_barcodes",
+                        Json::object()},
+
+                    {"parsed_components",
+                        Json::object()},
+
+                    {"trimming",
+                        Json::object()}
+                };
+
+                for (
+                    const auto& [name, record]
+                    : bundle.streams
+                ) {
+
+                    detail["input_sequences"][name] =
+                        record.sequence;
+                }
+
+                for (
+                    const auto& [name, record]
+                    : result.output_reads
+                ) {
+
+                    detail["actual_outputs"][name] =
+                        record.sequence;
+                }
+
+                for (
+                    const auto& [role, barcode]
+                    : result.barcodes
+                ) {
+
+                    detail["actual_barcodes"][role] = {
+
+                        {"matching_sequence",
+                            barcode.matching_sequence},
+
+                        {"observed_sequence",
+                            barcode.observed_sequence},
+
+                        {"distance",
+                            barcode.distance}
+                    };
+                }
+
+                for (
+                    const auto& [stream, parsed]
+                    : result.stream_results
+                ) {
+
+                    auto components = Json::array();
+
+                    for (
+                        const auto& component
+                        : parsed.components
+                    ) {
+
+                        components.push_back({
+
+                            {"id", component.id},
+
+                            {"begin", component.begin},
+
+                            {"end", component.end},
+
+                            {"distance", component.distance}
+                        });
+                    }
+
+                    detail["parsed_components"][stream] =
+                        std::move(components);
+                }
+
+                for (
+                    const auto& [name, trimmed]
+                    : result.trim_results
+                ) {
+
+                    auto events = Json::array();
+
+                    for (
+                        const auto& event
+                        : trimmed.events
+                    ) {
+
+                        events.push_back({
+
+                            {"bases_removed",
+                                event.bases_removed()}
+                        });
+                    }
+
+                    detail["trimming"][name] = {
+
+                        {"status",
+                            trim_status_name(trimmed.status)},
+
+                        {"total_bases_removed",
+                            trimmed.bases_removed()},
+
+                        {"events", events}
+                    };
+                }
+
+                return detail;
+            };
+
             ++outcomes[assay_status_name(result.status)];
 
             if (!result.assigned()) {
 
                 ++rejected;
+
+                if (examples.size() < 100) {
+
+                    examples.push_back(
+                        diagnostic("molecule rejected")
+                    );
+                }
 
                 continue;
             }
@@ -402,6 +544,15 @@ inline nlohmann::json qualify_molecules(
 
                 ++incorrect_barcode;
 
+                if (examples.size() < 100) {
+
+                    examples.push_back(
+                        diagnostic(
+                            "incorrect barcode identity"
+                        )
+                    );
+                }
+
                 continue;
             }
 
@@ -424,18 +575,13 @@ inline nlohmann::json qualify_molecules(
 
                 ++incorrect_insert;
 
-                if (examples.size() < 20) {
+                if (examples.size() < 100) {
 
-                    examples.push_back({
-
-                        {"scenario", scenario},
-
-                        {"trial", trial},
-
-                        {"expected_outputs", expected_outputs},
-
-                        {"reason", "unexpected retained insert"}
-                    });
+                    examples.push_back(
+                        diagnostic(
+                            "unexpected retained insert"
+                        )
+                    );
                 }
 
                 continue;
