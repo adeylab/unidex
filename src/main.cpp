@@ -837,10 +837,10 @@ int main(int argc, char** argv)
         nlohmann::json info = {
             {"program", "UniDex"},
             {"version", UNIDEX_VERSION},
-            {"development_phase", "serial_execution"},
+            {"development_phase", "parallel_execution"},
             {"demultiplexing_implemented", true},
-            {"execution_engine", "serial"},
-            {"parallel_execution_implemented", false},
+            {"execution_engine", "serial_and_parallel_async"},
+            {"parallel_execution_implemented", true},
             {"compiler", __VERSION__},
             {"cpp_standard", __cplusplus},
             {"htslib_version", hts_version()},

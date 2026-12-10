@@ -1,5 +1,7 @@
 #include "unidex/serial_execution.hpp"
-#include "unidex/parallel_batch.hpp"
+#include "unidex/ordered_pipeline.hpp"
+#include <atomic>
+#include <optional>
 
 #include <algorithm>
 #include <memory>
@@ -1057,6 +1059,10 @@ Json execute_serial(
 
     std::size_t peak_assay_threads = 1;
 
+    std::size_t peak_pending_batches = 0;
+
+    std::atomic<double> assay_worker_seconds{0.0};
+
     bool reader_eof = false;
 
     auto eligible_for_assay =
@@ -1115,38 +1121,83 @@ Json execute_serial(
         return true;
     };
 
-    auto refill_batch = [&]()
+
+    // Persistent asynchronous molecular pipeline.
+
+    using Batch = std::vector<EvaluatedBundle>;
+
+    const auto assay_workers =
+        total_threads > 2
+        ? total_threads - 2
+        : std::size_t{0};
+
+    const auto worker_divisor =
+        std::max<std::size_t>(1, assay_workers);
+
+    // Subdivide the configured batch to permit
+    // concurrent processing by persistent workers.
+
+    const auto chunk_size =
+        std::max<std::size_t>(
+            1,
+            std::min<std::size_t>(
+                1024,
+                1 + (batch_size - 1) / worker_divisor
+            )
+        );
+
+    const auto queue_setting =
+        processing.value(
+            "queue_batches",
+            Json(nullptr)
+        );
+
+    const auto queue_capacity =
+        queue_setting.is_null()
+        ? 2 * worker_divisor + 2
+        : queue_setting.get<std::size_t>();
+
+    if (!queue_capacity) {
+
+        throw std::invalid_argument(
+            "Pipeline queue capacity must be positive"
+        );
+    }
+
+    // Owned exclusively by the asynchronous producer.
+
+    std::uint64_t submitted_bundles = 0;
+
+    auto produce_batch =
+        [&]() -> std::optional<Batch>
     {
-        batch.clear();
+        if (
+            reader_eof
+            || (limit && submitted_bundles >= limit)
+        ) {
 
-        batch_cursor = 0;
-
-        if (reader_eof) {
-            return false;
-        }
-
-        auto target =
-            total_threads == 1
-            ? std::size_t{1}
-            : batch_size;
-
-        if (limit) {
-
-            target = static_cast<std::size_t>(
-                std::min<std::uint64_t>(
-                    target,
-                    limit - physical
-                )
-            );
+            return std::nullopt;
         }
 
         const auto read_start = Clock::now();
 
+        Batch produced;
+
+        produced.reserve(chunk_size);
+
         for (
             std::size_t i = 0;
-            i < target;
+            i < chunk_size;
             ++i
         ) {
+
+            if (
+                limit
+                && submitted_bundles >= limit
+            ) {
+
+                break;
+            }
 
             EvaluatedBundle item;
 
@@ -1157,82 +1208,109 @@ Json execute_serial(
                 break;
             }
 
-            batch.push_back(
+            produced.push_back(
                 std::move(item)
             );
+
+            ++submitted_bundles;
         }
 
         reading_seconds += elapsed(read_start);
 
-        if (batch.empty()) {
+        if (produced.empty()) {
 
-            return false;
+            return std::nullopt;
+        }
+
+        return produced;
+    };
+
+    auto process_batch = [&](Batch& produced)
+    {
+        const auto assay_start = Clock::now();
+
+        for (auto& item : produced) {
+
+            if (!eligible_for_assay(item.input)) {
+
+                continue;
+            }
+
+            item.results.reserve(contexts.size());
+
+            for (const auto& context : contexts) {
+
+                item.results.push_back(
+                    context->assay.process(
+                        item.input.bundle
+                    )
+                );
+            }
+        }
+
+        assay_worker_seconds.fetch_add(
+            elapsed(assay_start),
+            std::memory_order_relaxed
+        );
+    };
+
+    std::unique_ptr<OrderedPipeline<Batch>> pipeline;
+
+    if (total_threads > 1) {
+
+        peak_assay_threads = worker_divisor;
+
+        pipeline =
+            std::make_unique<OrderedPipeline<Batch>>(
+                assay_workers,
+                queue_capacity,
+                produce_batch,
+                process_batch
+            );
+    }
+
+    auto refill_batch = [&]()
+    {
+        batch.clear();
+
+        batch_cursor = 0;
+
+        if (pipeline) {
+
+            if (!pipeline->next(batch)) {
+
+                return false;
+            }
+
+        } else {
+
+            // Original serial behavior.
+
+            const auto read_start = Clock::now();
+
+            EvaluatedBundle item;
+
+            const bool available =
+                reader.next(item.input);
+
+            reading_seconds += elapsed(read_start);
+
+            if (!available) {
+
+                reader_eof = true;
+
+                return false;
+            }
+
+            batch.push_back(std::move(item));
         }
 
         ++batches_processed;
 
-        peak_batch_bundles =
-            std::max(
-                peak_batch_bundles,
-                batch.size()
-            );
-
-        // Keep the one-thread path equivalent to the
-        // existing serial execution behavior.
-
-        if (total_threads == 1) {
-
-            return true;
-        }
-
-        const auto assay_start = Clock::now();
-
-        const auto workers =
-            std::min(
-                total_threads,
-                batch.size()
-            );
-
-        peak_assay_threads =
-            std::max(
-                peak_assay_threads,
-                workers
-            );
-
-        parallel_for_ordered_batch(
-
-            batch.size(),
-
-            workers,
-
-            [&](std::size_t i) {
-
-                auto& item = batch.at(i);
-
-                // The ordered consumer will classify
-                // excluded and invalid physical inputs.
-
-                if (!eligible_for_assay(item.input)) {
-
-                    return;
-                }
-
-                item.results.reserve(
-                    contexts.size()
-                );
-
-                for (const auto& context : contexts) {
-
-                    item.results.push_back(
-                        context->assay.process(
-                            item.input.bundle
-                        )
-                    );
-                }
-            }
+        peak_batch_bundles = std::max(
+            peak_batch_bundles,
+            batch.size()
         );
-
-        assay_seconds += elapsed(assay_start);
 
         return true;
     };
@@ -1242,6 +1320,13 @@ Json execute_serial(
         if (batch_cursor == batch.size()) {
 
             if (!refill_batch()) {
+
+                if (pipeline) {
+
+                    pipeline->join();
+
+                    pipeline->check_error();
+                }
 
                 reached_eof = reader_eof;
 
@@ -1651,6 +1736,21 @@ Json execute_serial(
     // A global record limit may stop inside a group;
     // such remaining writers are closed by finalize().
 
+    if (pipeline) {
+
+        pipeline->join();
+
+        pipeline->check_error();
+
+        peak_pending_batches =
+            pipeline->peak_pending_batches();
+
+        assay_seconds =
+            assay_worker_seconds.load(
+                std::memory_order_relaxed
+            );
+    }
+
     retire_completed_groups(
         reader.completed_groups()
     );
@@ -1824,7 +1924,7 @@ Json execute_serial(
         {"execution_engine",
             total_threads == 1
             ? "serial"
-            : "parallel_batched"},
+            : "parallel_async"},
 
         {"publication_backend",
             partitions.publication_backend_name()},
@@ -1836,7 +1936,7 @@ Json execute_serial(
             {"strategy",
                 total_threads == 1
                 ? "serial"
-                : "ordered_batches"},
+                : "ordered_pipeline"},
 
             {"configured_batch_size",
                 batch_size},
@@ -1849,6 +1949,21 @@ Json execute_serial(
 
             {"peak_assay_threads",
                 peak_assay_threads},
+
+            {"pipeline_chunk_size",
+                total_threads > 1
+                ? chunk_size : std::size_t{1}},
+
+            {"queue_capacity_batches",
+                total_threads > 1
+                ? queue_capacity : std::size_t{0}},
+
+            {"peak_pending_batches",
+                peak_pending_batches},
+
+            {"persistent_assay_workers",
+                total_threads > 1
+                ? assay_workers : std::size_t{0}},
 
             {"preserve_read_order", true}
         }},
@@ -1943,6 +2058,11 @@ Json execute_serial(
             {"reading_seconds", reading_seconds},
 
             {"assay_seconds", assay_seconds},
+
+            {"stage_timing_semantics",
+                total_threads > 1
+                ? "overlapping_stages; assay_seconds_is_sum_of_worker_elapsed_time"
+                : "sequential_stages"},
 
             {"assembly_seconds", assembly_seconds},
 
