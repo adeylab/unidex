@@ -228,6 +228,9 @@ int main(int argc, char** argv)
     std::vector<std::string> run_configs;
 
     std::string qualify_mode;
+    std::string generate_config;
+    std::string convert_config;
+    std::string workbook_output;
 
     std::string qualification_output;
 
@@ -258,8 +261,21 @@ int main(int argc, char** argv)
     auto* run_config_option = app.add_option(
         "--run-config",
         run_configs,
-        "One or more run configuration JSON files"
+        "One or more run configuration JSON or XLSX files"
     )->expected(1, -1);
+
+    auto* generate_config_option = app.add_option(
+        "--generate-config", generate_config,
+        "Generate a macro-free Excel run configuration for an assay mode"
+    );
+    auto* convert_config_option = app.add_option(
+        "--convert-config", convert_config,
+        "Convert between a JSON run configuration and Excel"
+    );
+    app.add_option(
+        "--output", workbook_output,
+        "Output filename for configuration generation or conversion"
+    );
 
     auto* qualification_option = app.add_option(
         "--qualify-mode",
@@ -481,6 +497,8 @@ int main(int argc, char** argv)
         list_modes_option,
         mode_info_option,
         qualification_option,
+        generate_config_option,
+        convert_config_option,
         run_config_option
     };
 
@@ -494,6 +512,10 @@ int main(int argc, char** argv)
 
     CLI11_PARSE(app, argc, argv);
 
+    if (!workbook_output.empty() && generate_config.empty() && convert_config.empty()) {
+        std::cerr << "ERROR: --output requires --generate-config or --convert-config\n";
+        return EXIT_FAILURE;
+    }
     if (!run_configs.empty()) {
 
         run_config = run_configs.front();
@@ -600,6 +622,8 @@ int main(int argc, char** argv)
         || !mode_info.empty()
         || !run_config.empty()
         || !qualify_mode.empty()
+        || !generate_config.empty()
+        || !convert_config.empty()
     ) {
 
         try {
@@ -625,6 +649,25 @@ int main(int argc, char** argv)
             unidex::ConfigurationResolver resolver(
                 paths
             );
+
+            if (!generate_config.empty() || !convert_config.empty()) {
+                std::vector<std::string> args = {
+                    python_executable(),
+                    (paths.installation_root / "configuration" / "excel_config.py").string(),
+                    generate_config.empty() ? "--convert" : "--generate",
+                    generate_config.empty() ? convert_config : generate_config,
+                    "--unidex", fs::canonical("/proc/self/exe").string(),
+                    "--modes-dir", resolver.paths().modes_directory.string(),
+                    "--global-config", resolver.paths().global_config.string()
+                };
+                if (!index_directory.empty()) {
+                    args.insert(args.end(), {"--index-dir", index_directory});
+                }
+                if (!workbook_output.empty()) {
+                    args.insert(args.end(), {"--output", workbook_output});
+                }
+                return execute_helper_process(args) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+            }
 
             if (!qualify_mode.empty()) {
 
@@ -659,10 +702,14 @@ int main(int argc, char** argv)
                     : EXIT_FAILURE;
             }
 
+            auto is_workbook = [](const std::string& path) {
+                const auto ext = fs::path(path).extension().string();
+                return ext == ".xlsx" || ext == ".XLSX";
+            };
             bool prepare_config =
-                run_configs.size() > 1;
+                run_configs.size() > 1 || is_workbook(run_config);
 
-            if (run_configs.size() == 1) {
+            if (run_configs.size() == 1 && !is_workbook(run_config)) {
 
                 const auto original =
                     unidex::load_json_file(run_config);
@@ -738,6 +785,9 @@ int main(int argc, char** argv)
                     resolver.paths().global_config.string()
                 });
 
+                if (!index_directory.empty()) {
+                    args.insert(args.end(), {"--index-dir", index_directory});
+                }
                 if (!combined_run_name.empty()) {
 
                     args.push_back("--run-name");

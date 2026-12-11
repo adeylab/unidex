@@ -47,7 +47,12 @@
     },
     "LIG": {
       "_comment": "The selected index sets are supplied by the run configuration.",
-      "indexes": [],
+      "indexes": [
+        "i7_TruLig_plate1",
+        "i7_TruLig_plate2",
+        "i7_TruLig_plate3",
+        "i7_TruLig_plate4"
+      ],
       "source": {
         "type": "sequence"
       },
@@ -66,7 +71,11 @@
     },
     "TN5": {
       "_comment": "Use the preparation-specific Tn5 indexes supplied by the run configuration.",
-      "indexes": [],
+      "indexes": [
+        "tn5_scale_plate1",
+        "tn5_scale_plate2",
+        "tn5_scale_plate3"
+      ],
       "source": {
         "type": "sequence"
       },
@@ -77,7 +86,9 @@
       },
       "output_representation": "sequence",
       "compatible_indexes": [
-        "tn5_ult_plate1"
+        "tn5_scale_plate1",
+	"tn5_scale_plate2",
+        "tn5_scale_plate3"
       ]
     }
   },
@@ -231,9 +242,9 @@
   "output": {
     "format": "fastq",
     "partition_by": [
-      "PCR"
+      "TN5"
     ],
-    "filename_template": "{run}.{PCR}.{extension}",
+    "filename_template": "{run}.{partition}.{extension}",
     "write_failed": false,
     "write_unassigned": false,
     "alignment_tags": {

@@ -51,7 +51,6 @@ COMBINATIONS = {
         "tn5_scale_plate1",
         "tn5_scale_plate2",
         "tn5_scale_plate3",
-        "tn5_ult_plate1",
     ],
     "tn5_mixed_lengths": [
         "tn5_s3_plateA",
@@ -59,7 +58,6 @@ COMBINATIONS = {
         "tn5_scale_plate1",
         "tn5_scale_plate2",
         "tn5_scale_plate3",
-        "tn5_ult_plate1",
     ],
 }
 
@@ -85,12 +83,19 @@ def load_registry(directory):
 
             fields = line.split()
 
-            if len(fields) != 2:
+            if (
+                len(fields) >= 2
+                and fields[0].lower() == "id"
+                and fields[1].lower() == "sequence"
+            ):
+                continue
+
+            if len(fields) < 2:
                 raise ValueError(
                     f"{path}:{lineno}: expected ID and sequence"
                 )
 
-            identifier, sequence = fields
+            identifier, sequence = fields[:2]
 
             if identifier in seen_ids:
                 raise ValueError(

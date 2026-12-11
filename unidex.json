@@ -150,9 +150,7 @@
             "reference": null,
             "reference_free": true
         },
-        "partition_by": [
-            "mode"
-        ],
+        "partition_by": [],
         "filename_template": "{run}.{mode}.{partition}.{read}.{extension}",
         "write_assigned": true,
         "write_unassigned": true,

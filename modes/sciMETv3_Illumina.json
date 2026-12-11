@@ -15,7 +15,12 @@
   },
   "barcodes": {
     "index1": {
-      "indexes": [],
+      "indexes": [
+        "i7_TruLig_plate1",
+        "i7_TruLig_plate2",
+        "i7_TruLig_plate3",
+        "i7_TruLig_plate4"
+      ],
       "matching": {
         "distance_metric": "edit",
         "max_distance": 1
@@ -28,7 +33,9 @@
       ]
     },
     "index2": {
-      "indexes": [],
+      "indexes": [
+        "i5_Nex_plate1"
+      ],
       "matching": {
         "distance_metric": "edit",
         "max_distance": 1
@@ -38,12 +45,19 @@
       ]
     },
     "index3": {
-      "indexes": [],
+      "indexes": [
+        "tn5_scale_plate1",
+        "tn5_scale_plate2",
+        "tn5_scale_plate3"
+      ],
       "matching": {
         "distance_metric": "edit",
         "max_distance": 1
       },
       "compatible_indexes": [
+        "tn5_scale_plate1",
+        "tn5_scale_plate2",
+        "tn5_scale_plate3",
         "tn5_s3_plateA",
         "tn5_s3_plateB"
       ]

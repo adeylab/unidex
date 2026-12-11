@@ -247,6 +247,11 @@ def compile_samples(config, command):
 
             continue
 
+        if any(role not in sample for sample in samples.values()):
+            # An unrestricted role cannot be inferred from other samples' subsets.
+            # Leave mode defaults intact; native resolution will reject missing selections.
+            continue
+
         definitions = [
             sample[role]
             for sample in samples.values()

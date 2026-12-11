@@ -1002,6 +1002,26 @@ Json execute_serial(
     const auto supplied_configuration =
         load_json_file(merged.source_file);
 
+    // Retain submitted Excel workbooks alongside the two JSON archives.
+    if (supplied_configuration.contains("_comment_aggregation")) {
+        const auto& aggregation = supplied_configuration.at("_comment_aggregation");
+        if (aggregation.contains("source_files")) {
+            std::vector<fs::path> workbooks;
+            for (const auto& value : aggregation.at("source_files")) {
+                const fs::path source = value.get<std::string>();
+                if (source.extension() == ".xlsx" || source.extension() == ".XLSX") {
+                    workbooks.push_back(source);
+                }
+            }
+            for (std::size_t i = 0; i < workbooks.size(); ++i) {
+                const auto filename = workbooks.size() == 1
+                    ? std::string("_unidex_run_config.xlsx")
+                    : std::string("_unidex_run_config.") + std::to_string(i + 1) + ".xlsx";
+                fs::copy_file(workbooks[i], partitions.staging_directory() / filename);
+            }
+        }
+    }
+
     auto archived_run_configuration =
         supplied_configuration;
 

@@ -280,12 +280,14 @@ def merge_same_mode(documents, command):
 
 def aggregate(paths, command, combined_name=None):
 
-    documents = [
-        absolute_paths(
-            load(path),
-            path
-        )
+    from excel_config import import_workbook
+    originals = [
+        import_workbook(path, command) if path.suffix.lower() == ".xlsx" else load(path)
         for path in paths
+    ]
+    documents = [
+        absolute_paths(document, path)
+        for document, path in zip(originals, paths)
     ]
 
     names = [
@@ -445,14 +447,12 @@ def aggregate(paths, command, combined_name=None):
     # documents independently of compiled annotations.
 
     result["_comment_aggregation"]["source_configurations"] = [
-        load(path) for path in paths
+        copy.deepcopy(document) for document in originals
     ]
 
     if len(paths) == 1:
 
-        result["_comment_user_run_config"] = load(
-            paths[0]
-        )
+        result["_comment_user_run_config"] = copy.deepcopy(originals[0])
 
     resolved = resolve(
         result, command
@@ -521,6 +521,7 @@ def main():
         type=Path
     )
 
+    parser.add_argument("--index-dir", type=Path)
     args = parser.parse_args()
 
     command = [args.unidex]
@@ -538,6 +539,9 @@ def main():
             "--global-config",
             str(args.global_config.resolve())
         ]
+
+    if args.index_dir:
+        command += ["--index-dir", str(args.index_dir.resolve())]
 
     paths = [
         path.resolve()

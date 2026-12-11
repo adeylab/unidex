@@ -29,7 +29,6 @@ do
         tn5_mixed_lengths)
             INDEXES=(
                 indexes/tn5_scale_plate{1,2,3}.tsv
-                indexes/tn5_ult_plate1.tsv
                 indexes/tn5_s3_plate{A,B}.tsv
             )
             ;;

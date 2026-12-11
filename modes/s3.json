@@ -16,7 +16,10 @@
   "barcodes": {
     "index1": {
       "indexes": [
-        "i7_TruLig_plate1"
+        "i7_TruLig_plate1",
+        "i7_TruLig_plate2",
+        "i7_TruLig_plate3",
+        "i7_TruLig_plate4"
       ],
       "compatible_indexes": [
         "i7_TruLig_plate1",
@@ -27,7 +30,8 @@
     },
     "index2": {
       "indexes": [
-        "i5_TruPCR_plate1"
+        "i5_TruPCR_plate1",
+        "i5_TruPCR_plate2"
       ],
       "compatible_indexes": [
         "i5_TruPCR_plate1",
@@ -36,7 +40,9 @@
     },
     "index3": {
       "indexes": [
-        "tn5_scale_plate1"
+        "tn5_scale_plate1",
+        "tn5_scale_plate2",
+        "tn5_scale_plate3"
       ],
       "compatible_indexes": [
         "tn5_scale_plate1",

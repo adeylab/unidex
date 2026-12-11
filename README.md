@@ -1,62 +1,34 @@
-# UniDex
+# UniDex 2
 
-High-performance universal sequencing demultiplexer developed
-by the Adey Lab.
+Universal, configuration-driven demultiplexing of combinatorially indexed sequencing libraries. Developed in the Adey Lab. The C++ rewrite separates assay architecture, barcode registries and run-specific selections from the execution engine. Excel and JSON use the same resolver and engine.
 
-## Development status
+## Quick start
 
-UniDex 2.0 is currently under development.
+```bash
+unidex --help
+unidex --list-modes
+unidex --generate-config sciMET_ultima_UG100 --output run.xlsx
+```
 
-The original Perl implementation remains available in the
-`legacy/` directory and through the existing Perl modules.
+Enter the run name in the yellow cell, review the inherited settings and barcode plates, save the workbook, and then:
 
-The new C++ implementation is not yet ready for production
-demultiplexing.
+```bash
+unidex --run-config run.xlsx --validate
+unidex --run-config run.xlsx --preflight-input
+unidex --run-config run.xlsx --execute
+```
 
-## Design objectives
+For command-line users, create a JSON file containing at minimum `{"run":"RUN_NAME","mode":"sciMET_ultima_UG100"}`. Replace `RUN_NAME` with an actual sequencing directory name. Override paths or barcode selections as required. The same commands accept JSON.
 
-- Configuration-driven sequencing library architectures
-- Global, mode-specific, and run-specific JSON configurations
-- Backward compatibility with supported legacy mode definitions
-- FASTQ, BAM, and CRAM input and output
-- Illumina and Ultima sequencing support
-- Repository-maintained standard barcode index sets
-- Hamming and edit-distance barcode correction
-- Variable-length barcode support
-- Sequence-anchored adapter and barcode recognition
-- Configurable sequence extraction and trimming
-- Multithreaded processing and native compression
-- Sample annotation and flexible output partitioning
-- Detailed QC reports and visual run dashboards
-- Slack notifications and dashboard delivery
+## Documentation
 
-## Build
+- [User guide](docs/user_guide.md): routine processing, examples, output and troubleshooting.
+- [Excel configuration](docs/excel_configuration.md): workbook instructions and sample assignments.
+- [Configuration reference](docs/configuration.md): hierarchy, paths, barcode selection, partitioning and run overrides.
+- [Assay development](docs/assay_development.md): mode definitions, sequence orientation, compilation and qualification.
+- [Installation and release](docs/installation.md): dependencies, building, module deployment and acceptance.
+- [Validation and limitations](docs/validation.md): real-data evidence, revised defaults and remaining limitations.
 
-Create the development environment from `environment.yml`.
+## Release status
 
-Then run:
-
-    bash scripts/build.sh
-
-## Development module
-
-    module load unidex/cpp-dev
-
-## Current commands
-
-    unidex --help
-    unidex --version
-    unidex --build-info
-
-## Legacy versions
-
-    module load unidex/perl
-
-or:
-
-    module load unidex/perl-0.2
-
-## Development
-
-The C++ rewrite is maintained in the development/cpp-rewrite
-branch.
+Development release candidate (proposed version 2.0.0-rc1). Real-data validation covers 10 bp s3-based sciMET Illumina and 8 bp SCALE-based sciMET Ultima. Revised defaults are not identical to the reference configurations. The standalone s3 mode and SCALE-based Illumina mode require representative data for empirical qualification. The original Perl version remains separate; do not replace its default module during candidate deployment.

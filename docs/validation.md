@@ -1,0 +1,43 @@
+# Validation and limitations
+
+## Evidence from development
+
+These are historical development results, not guarantees for all library preparations. The reference runs used explicit settings and bounded inputs; revised mode defaults must not be substituted when attempting exact reproduction.
+
+| Metric | Illumina sciMET (s3 plate A) | Ultima sciMET (SCALE plates 1–3) |
+|---|---:|---:|
+| Input records/bundles tested | 5,000,000 | 5,000,000 |
+| Assigned molecules | 4,773,800 | 4,136,927 |
+| Assignment rate | 95.476% | 82.73854% |
+| Output records | 9,547,600 | 4,136,927 |
+| Retained bases | 420,094,400 | 568,733,291 |
+| Observed barcode combinations | 30,465 | 30,758 |
+| Elapsed time | 114.49 s | 99.96 s |
+| Approximate input throughput | 43,671/s | 50,020/s |
+| Reference threads | 1 | 4 |
+
+Illumina validation checked paired FASTQ names; Ultima validation checked unaligned CRAM integrity and RG, ba and bb metadata. These runs were capped rather than full-input EOF tests and did not establish downstream alignment or methylation performance. Timing depends on storage, input, output format and thread budget.
+
+## Barcode identity correction
+
+An independent 100,000-read Illumina R2 prefix inspection found 90,998 exact forward matches to 10 bp s3 plate A, and no matches to plate B. SCALE plate 1 had 4,065 eight-base prefix matches, with very few matches to plates 2 and 3. Different-length prefix categories overlap; these counts are not evidence that SCALE was used in that library. The historical Illumina processing therefore used an appropriate barcode family for its dataset. The historical Ultima resolved configuration confirms all three 8 bp SCALE plates in forward orientation, not the reverse-complement duplicate `tn5_ult_plate1`.
+
+The latest intended sciMET defaults use canonical SCALE plates 1–3. Illumina s3 sets can be selected for libraries known to contain them, subject to the installed mode's compatible sets and correct architecture. Do not claim empirical validation of the revised SCALE-based Illumina mode from the s3-based run. Do not treat prior qualification of different compatible populations as qualification of the revised defaults. The obsolete Ultima duplicate has been deleted from the active registry.
+
+## Excel evidence
+
+The v7 Ultima workbook resolved successfully on the cluster. It produced run `451697-20261130_2136`, the expected Globus input and demultiplex output paths, 192 LIG sequences from plates 1–2 and 96 TN5 sequences from SCALE plate 1, forward TN5 and reverse-complemented LIG, FASTQ output and TN5 partitioning. This is 18,432 nominal barcode combinations per PCR identity. The output explicitly reported `resolved_not_validated`; this is configuration-resolution evidence, not a completed sequencing execution. The v8 relocation of Input manifest and Custom partitioning to Advanced Settings still requires confirmation.
+
+## Reference reproduction
+
+Use the archived production run JSON and exact effective settings (including original mode definition and index sequences) to reproduce previous results. Changing the global partitioning default, barcode population, matching metric, read architecture, trimming or format can change results or output organization. Merely converting a minimal historical JSON with current mode defaults is not sufficient. Use a separate output directory for reference replays. Compare resolved molecular parameters before execution, then compare assigned counts, barcode distributions, retained bases, read-name conventions and file integrity. Output names and compression can differ without molecular changes, but those differences should be intentional.
+
+## Known boundaries
+
+- The standalone s3 mode and revised SCALE-based Illumina mode have not received representative real-data validation as part of this candidate effort; standalone s3 qualification was deferred.
+- Full-file production runs and downstream alignment/methylation calls were not validated by the capped tests above.
+- Synthetic diagnostics previously found a small number of extra distal-trimming events and ambiguous boundary rejections; these are retained and documented, not grounds for claiming perfect synthetic recovery. Prior diagnostic results should not be generalized to changed mode settings.
+- Broad barcode whitelists can increase ambiguity and erroneous correction; restrict plates when library preparation is known. Mixed 8/10 bp whitelist operation is not a routine default.
+- Native configuration resolution can succeed even when sequencing files are absent or the library structure is inappropriate. Use validation and physical preflight.
+- Workbook sample rule tables have finite capacity; use advanced JSON for large or metadata-dependent rules. Workbook formulas in override cells are not supported. Ordinary workbook errors may currently expose a Python traceback.
+- Recommendation application and versioned module deployment still require release checks; this documentation does not assert they have been completed.
