@@ -1,4 +1,5 @@
 #include "unidex/output_assembler.hpp"
+#include "unidex/tier_output_annotations.hpp"
 
 #include <algorithm>
 #include <set>
@@ -82,13 +83,18 @@ OutputAssembler::OutputAssembler(
     : run_(run),
       mode_(mode.name),
       resolver_(mode),
-      annotation_(mode)
+      annotation_(mode),
+      tier_annotations_(mode.tier_annotations)
 {
     const auto& config = mode.configuration;
 
     const auto& names = config.at("read_names");
 
     const auto& output = config.at("output");
+
+    auto tier_output = compile_tier_output_annotations(mode);
+    annotation_roles_ = std::move(tier_output.roles);
+    annotation_separator_ = std::move(tier_output.separator);
 
     const auto& reads = config.at("output_reads");
 
@@ -247,6 +253,9 @@ OutputAssembler::OutputAssembler(
 
     for (const auto& role : partition_roles_) {
 
+        if (role.starts_with("sample.") && tier_annotations_.contains(role.substr(7))) {
+            continue;
+        }
         if (role == "sample") {
 
             if (!annotation_.enabled()) {
@@ -326,6 +335,10 @@ OutputAssembler::OutputAssembler(
             }
 
             binding.source = TagSource::Sample;
+
+        } else if (source.starts_with("sample.")) {
+            binding.source = TagSource::TierSample;
+            binding.tier_role = source.substr(7);
 
         } else if (source == "barcode") {
 
@@ -485,6 +498,15 @@ AssembledOutput OutputAssembler::assemble(
     assembled.mode = mode_;
 
     assembled.sample = annotation_.assign(result);
+    for (const auto& [role, lookup] : tier_annotations_) {
+        std::string sample = "unassigned";
+        const auto barcode = result.barcodes.find(role);
+        if (barcode != result.barcodes.end()) {
+            const auto found = lookup.find(resolver_.identity(barcode->second));
+            if (found != lookup.end()) sample = found->second;
+        }
+        assembled.tier_samples.emplace(role, std::move(sample));
+    }
 
     assembled.barcode_identity =
         barcode_combination_key(
@@ -511,7 +533,7 @@ AssembledOutput OutputAssembler::assemble(
     assembled.counter =
         counters.peek_next(counter_key);
 
-    const auto name =
+    auto name =
         name_template_->render({
 
             {"barcodes", formatted},
@@ -527,6 +549,11 @@ AssembledOutput OutputAssembler::assemble(
 
             {"sample", assembled.sample}
         });
+
+    for (const auto& role : annotation_roles_) {
+        name += annotation_separator_;
+        name += assembled.tier_samples.at(role);
+    }
 
     for (const auto& role : partition_roles_) {
 
@@ -550,6 +577,10 @@ AssembledOutput OutputAssembler::assemble(
                 role, assembled.sample
             );
 
+        } else if (role.starts_with("sample.") && tier_annotations_.contains(role.substr(7))) {
+            const auto& sample = assembled.tier_samples.at(role.substr(7));
+            assembled.partition_key.push_back(sample);
+            assembled.partition_values.emplace(role, sample);
         } else {
 
             const auto& barcode =
@@ -575,7 +606,9 @@ AssembledOutput OutputAssembler::assemble(
         auto value =
             binding.source == TagSource::Sample
             ? assembled.sample
-            : render_tag(binding, result);
+            : binding.source == TagSource::TierSample
+                ? assembled.tier_samples.at(binding.tier_role)
+                : render_tag(binding, result);
 
         if (binding.tag == "RG") {
 

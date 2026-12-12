@@ -22,7 +22,7 @@ for mode,sets in [('sciMETv3_Illumina',{'index1':'i7_TruLig_plate1','index2':'i5
         ws=wb['Barcode Selection']
         if b['role']==next(iter(sets)) and len(b['cells'])>=2:
             ws[b['choice']]='Subset'; selected[b['role']]={'indexes':[{'name':b['name'],'ids':[x[0] for x in b['cells'][:2]]}]}
-            for ident,coord in b['cells'][:2]: ws[coord]='Yes'
+            for ident,coord in b['cells'][:2]: ws[coord]='All'
         else:
             ws[b['choice']]='All'; selected[b['role']]={'indexes':[b['name']]}
     assert set(selected)==set(sets); wb.save(workbook); wb.close()
@@ -35,7 +35,7 @@ for mode,sets in [('sciMETv3_Illumina',{'index1':'i7_TruLig_plate1','index2':'i5
     wb=load_workbook(workbook); meta=metadata(wb); first=next(iter(sets)); block=next(b for b in meta['blocks'] if b['role']==first and b['name']==sets[first]); col=meta['roles'].index(first)+2
     if len(block['cells'])>=2:
         for row,(ident,coord) in enumerate(block['cells'][:2],5):
-            wb['Sample Assignment'].cell(row,1,'Sample_'+str(row)); wb['Sample Assignment'].cell(row,col,block['name']+'['+ident+']')
+            wb['Advanced Sample Rules'].cell(row,1,'Sample_'+str(row)); wb['Advanced Sample Rules'].cell(row,col,block['name']+'['+ident+']')
         samplebook=root/(mode+'.samples.xlsx'); wb.save(samplebook); run('--run-config',samplebook,'--validate')
         samplejson=root/(mode+'.samples.json'); run('--convert-config',samplebook,'--output',samplejson); samples=json.loads(samplejson.read_text()); assert len(samples['annotations']['rules'])==2
     wb.close(); print(mode+': GENERATION / DIRECT VALIDATION / CONVERSION / ROUND TRIP / SAMPLE RULES PASS')

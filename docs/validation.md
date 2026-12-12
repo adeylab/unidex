@@ -41,3 +41,7 @@ Use the archived production run JSON and exact effective settings (including ori
 - Native configuration resolution can succeed even when sequencing files are absent or the library structure is inappropriate. Use validation and physical preflight.
 - Workbook sample rule tables have finite capacity; use advanced JSON for large or metadata-dependent rules. Workbook formulas in override cells are not supported. Ordinary workbook errors may currently expose a Python traceback.
 - Recommendation application and versioned module deployment still require release checks; this documentation does not assert they have been completed.
+
+## Pre-execution inspection and validation
+
+See the [Pre-execution Inspection and Validation guide](pre_execution.md) for configuration inspection, synthetic molecular testing, physical input preflight, limited execution and recommended validation workflows.

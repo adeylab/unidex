@@ -245,6 +245,7 @@ define("ultima_input", obj({
     "prefix": S,
     "minimum_reads": I,
     "identifier_column": S,
+    "compatible_indexes": array(S, minimum=1, unique=True),
     "pcr_selection": nullable(
         ref("ultima_pcr_selection")
     )
@@ -635,6 +636,8 @@ define("read_names", obj({
     "barcode_order": UNIQUE_STRINGS,
     "barcode_separator": {"type": "string"},
     "metadata_order": UNIQUE_STRINGS,
+    "annotation_order": array({"type": "string", "pattern": r"^sample\.[A-Za-z0-9_.-]+$"}, unique=True),
+    "annotation_separator": enum(":", "_", "|", "-", "."),
     "metadata_format": S,
     "metadata_separator": {"type": "string"},
     "counter_scope": enum(
@@ -662,6 +665,7 @@ define("annotations", obj({
     "rules": array(ref("annotation_rule")),
     "legacy_assignments": mapping(S),
     "samples": mapping(mapping(ref("barcode"))),
+    "tiers": mapping(mapping(array(S, minimum=1, unique=True))),
     "file": NS,
     "match_by": array(
         ref("annotation_key"),
@@ -678,7 +682,7 @@ define("annotations", obj({
 # ============================================================
 
 define("alignment_tag", obj({
-    "source": enum(
+    "source": {"type": "string", "anyOf": [enum(
         "barcode",
         "barcode_combination",
         "sample",
@@ -687,7 +691,7 @@ define("alignment_tag", obj({
         "metadata",
         "constant",
         "original_tag"
-    ),
+    ), {"type": "string", "pattern": r"^sample\.[A-Za-z0-9_.-]+$"}]},
     "id": S,
     "barcodes": UNIQUE_STRINGS,
     "representation": REPRESENTATION,
@@ -923,6 +927,7 @@ define("mode_overrides", obj({
 
 define("mode_selection", obj({
     "name": MODE_NAME,
+    "mode_file": {"type": "string", "minLength": 1},
     "overrides": ref("mode_overrides")
 }, required=("name",)))
 
@@ -931,6 +936,7 @@ RUN_FIELDS = {
     "run": RUN_NAME,
 
     "mode": MODE_NAME,
+    "mode_file": {"type": "string", "minLength": 1},
 
     "modes": array(
         ref("mode_selection"),
@@ -1001,7 +1007,7 @@ run_schema = obj(
 
 run_schema["oneOf"] = [
     {"required": ["mode"]},
-    {"required": ["modes"]}
+    {"required": ["modes"], "not": {"required": ["mode_file"]}}
 ]
 
 write_schema(

@@ -31,4 +31,8 @@ For command-line users, create a JSON file containing at minimum `{"run":"RUN_NA
 
 ## Release status
 
-Development release candidate (proposed version 2.0.0-rc1). Real-data validation covers 10 bp s3-based sciMET Illumina and 8 bp SCALE-based sciMET Ultima. Revised defaults are not identical to the reference configurations. The standalone s3 mode and SCALE-based Illumina mode require representative data for empirical qualification. The original Perl version remains separate; do not replace its default module during candidate deployment.
+Development release candidate (version 2.0.0-rc2). Real-data validation covers 10 bp s3-based sciMET Illumina and 8 bp SCALE-based sciMET Ultima. Revised defaults are not identical to the reference configurations. The standalone s3 mode and SCALE-based Illumina mode require representative data for empirical qualification. The original Perl version remains separate; do not replace its default module during candidate deployment.
+
+## Pre-execution inspection and validation
+
+See the [Pre-execution Inspection and Validation guide](docs/pre_execution.md) for configuration inspection, synthetic molecular testing, physical input preflight, limited execution and recommended validation workflows.

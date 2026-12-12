@@ -277,10 +277,16 @@ def main():
 
     else:
 
-        mode_path = (
-            args.modes_dir
-            / f"{args.mode}.json"
-        ).resolve()
+        if supplied.suffix == ".json":
+            raise ValueError("Mode file not found: " + str(supplied))
+        command = [args.unidex, "--modes-dir", str(args.modes_dir)]
+        if args.global_config:
+            command += ["--global-config", str(args.global_config.resolve())]
+        with tempfile.TemporaryDirectory(prefix="unidex_mode_lookup_") as td:
+            probe = Path(td) / "run.json"
+            save(probe, {"run": "mode_lookup", "mode": args.mode})
+            resolved = invoke(command + ["--run-config", str(probe), "--show-config"])
+            mode_path = Path(resolved["modes"][0]["mode_source"])
 
     mode = load(mode_path)
 
@@ -372,6 +378,7 @@ def main():
             save(run_path, {
                 "run": "mode_qualification",
                 "mode": name,
+                "mode_file": str(mode_path),
                 "barcodes": overrides
             })
 

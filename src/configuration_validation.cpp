@@ -1313,6 +1313,15 @@ ValidationReport validate_configuration(
 
     for (const auto& mode : run.modes) {
 
+        const auto input = field(mode.configuration, "input");
+        const auto structure = field(mode.configuration, "read_structure");
+        if (field(input, "platform") == "ultima") {
+            if (field(input, "format") != "cram" || field(input, "layout") != "single_end" ||
+                field(input, "required_streams") != Json::array({"R1"}) ||
+                !structure.is_object() || structure.size() != 1 || !structure.contains("R1")) {
+                report.error(mode.name, "input", "Current Ultima supports single-end CRAM with R1 only");
+            }
+        }
         validate_barcodes(mode, report);
 
         validate_adapters(mode, report);

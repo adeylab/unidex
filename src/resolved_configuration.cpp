@@ -1,7 +1,11 @@
 #include "unidex/resolved_configuration.hpp"
 #include "unidex/run_paths.hpp"
+#include "unidex/tier_selection.hpp"
+#include "unidex/tier_output_annotations.hpp"
+#include <tuple>
 
 #include <stdexcept>
+#include <set>
 #include <utility>
 
 namespace unidex {
@@ -253,6 +257,168 @@ Json serialize_entries(
     return entries;
 }
 
+
+// Compile selectors against the selected molecular population. A label on a
+// physical origin must not ambiguously label another origin of the same
+// corrected sequence. Explicit sequence selectors deliberately label all aliases.
+void resolve_tier_annotations(ResolvedMode& mode, const IndexRegistry& registry,
+                              const Json& registry_settings)
+{
+    const auto settings = object_or_empty(mode.configuration, "annotations");
+    const auto tiers = settings.value("tiers", Json::object());
+    if (!tiers.is_object()) throw std::invalid_argument("annotations.tiers must be an object");
+    const bool enabled = settings.value("enabled", false);
+    if (!tiers.empty() && enabled) {
+        for (const auto* legacy : {"rules", "samples", "file", "legacy_assignments"}) {
+            if (settings.contains(legacy) && !settings.at(legacy).is_null() && !settings.at(legacy).empty())
+                throw std::invalid_argument("Tier annotations cannot be mixed with legacy annotation definitions");
+        }
+        if (settings.value("unassigned_sample_name", std::string("unassigned")) != "unassigned")
+            throw std::invalid_argument("Tier annotations reserve the identity unassigned");
+
+        const auto& input = mode.configuration.at("input");
+        const auto ultima = input.value("ultima", Json::object());
+        const bool allow_paths = registry_settings.value("allow_custom_paths", true);
+        using OriginKey = std::tuple<std::string, std::optional<std::string>, std::size_t>;
+        auto origin_key = [&](const IndexOrigin& origin) -> OriginKey {
+            // Inline entries are not registry files. Their identity remains
+            // scoped to the resolved barcode role.
+            const auto source = origin.source == "inline" ? std::string("inline") :
+                fs::weakly_canonical(registry.resolve(origin.source, allow_paths)).string();
+            return {source, origin.id, origin.line_number};
+        };
+        auto load_plate = [&](const std::string& name, const std::optional<std::vector<std::string>>& ids) {
+            Json selection = name;
+            if (ids) selection = Json{{"name", name}, {"ids", *ids}};
+            auto opts = parse_index_options(Json{{"indexes", Json::array({selection})}}, registry_settings);
+            opts.reverse_complement = false;
+            return registry.load(opts);
+        };
+        auto label = [](auto& lookup, const std::string& key, const std::string& sample) {
+            const auto [it, inserted] = lookup.emplace(key, sample);
+            if (!inserted && it->second != sample)
+                throw std::invalid_argument("Conflicting tier annotations for " + key + ": " + it->second + " / " + sample);
+        };
+
+        for (const auto& [role, definitions] : tiers.items()) {
+            if (!mode.barcodes.contains(role))
+                throw std::invalid_argument("Unknown tier annotation role: " + role);
+            if (mode.barcodes.contains("sample." + role))
+                throw std::invalid_argument("Tier annotation namespace conflicts with molecular barcode role: sample." + role);
+            if (!definitions.is_object() || definitions.empty())
+                throw std::invalid_argument("Tier annotation requires at least one sample: " + role);
+            const auto& barcode = mode.barcodes.at(role);
+            auto& lookup = mode.tier_annotations[role];
+            const auto source = barcode.configuration.value("source", Json::object());
+            const bool ultima_rg = !barcode.whitelist &&
+                input.value("platform", std::string()) == "ultima" &&
+                barcode.source_type == "alignment_tag" && source.value("tag", std::string()) == "RG";
+            std::map<std::string, std::set<OriginKey>> available, covered;
+            std::set<std::string> direct_sequences;
+            std::optional<BarcodeSet> pcr_population;
+            std::map<std::string, std::vector<IndexOrigin>> pcr_origins;
+            if (barcode.whitelist) {
+                for (const auto& entry : barcode.whitelist->entries) {
+                    auto& keys = available[entry.canonical_sequence];
+                    for (const auto& origin : entry.origins) keys.insert(origin_key(origin));
+                }
+            }
+            auto initialize_pcr = [&]() {
+                if (pcr_population) return;
+                Json selection;
+                if (ultima.contains("pcr_selection") && !ultima.at("pcr_selection").is_null()) {
+                    selection = ultima.at("pcr_selection");
+                } else {
+                    auto names = ultima.value("compatible_indexes", std::vector<std::string>{});
+                    if (names.empty()) {
+                        for (const auto& name : registry.list_indexes())
+                            if (name.starts_with("pcr_ultima_")) names.push_back(name);
+                    }
+                    selection = Json{{"indexes", names}};
+                }
+                auto opts = parse_index_options(selection, registry_settings);
+                opts.reverse_complement = false;
+                if (opts.indexes.empty()) throw std::invalid_argument("No compatible Ultima PCR registries for tier annotation");
+                pcr_population = registry.load(opts);
+                for (const auto& entry : pcr_population->entries)
+                    pcr_origins.emplace(entry.canonical_sequence, entry.origins);
+            };
+            for (const auto& [sample, selectors] : definitions.items()) {
+                // Keep names safe for output filenames and distinguish the
+                // workbook's unlabeled option from actual sample labels.
+                if (!std::regex_match(sample, std::regex("[A-Za-z0-9_.-]+")) ||
+                    sample == "." || sample == "..")
+                    throw std::invalid_argument("Invalid tier sample ID: " + sample);
+                auto lower = sample;
+                for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lower == "all" || lower == "unassigned")
+                    throw std::invalid_argument("Reserved tier sample ID: " + sample);
+                if (!selectors.is_array() || selectors.empty())
+                    throw std::invalid_argument("Empty tier sample selection: " + role + "/" + sample);
+                for (const auto& item : selectors) {
+                    if (!item.is_string()) throw std::invalid_argument("Tier selectors must be strings");
+                    const auto expression = trim_tier_token(item.get<std::string>());
+                    if (expression.starts_with("sequence:")) {
+                        if (!barcode.whitelist) throw std::invalid_argument("Sequence selector requires a sequence-derived tier: " + role);
+                        const auto seq = normalize_sequence(expression.substr(9));
+                        if (!available.contains(seq)) throw std::invalid_argument("Annotation sequence outside selected population: " + role + "/" + seq);
+                        label(lookup, seq, sample);
+                        direct_sequences.insert(seq);
+                        continue;
+                    }
+                    if (expression.starts_with("id:")) {
+                        if (barcode.whitelist) throw std::invalid_argument("id: selector is for metadata-derived tiers; use a registry well or sequence: for sequence tiers");
+                        const auto id = expression.substr(3);
+                        if (id.empty() || id.find_first_of(" \t\r\n") != std::string::npos)
+                            throw std::invalid_argument("Invalid metadata annotation identity");
+                        label(lookup, id, sample);
+                        continue;
+                    }
+                    const auto plate = parse_tier_plate(expression);
+                    if (!barcode.whitelist && !ultima_rg)
+                        throw std::invalid_argument("Metadata tier requires id: selectors: " + role);
+                    const auto subset = load_plate(plate.name, plate.ids);
+                    if (subset.entries.empty()) throw std::invalid_argument("Empty annotation index set: " + plate.name);
+                    for (const auto& entry : subset.entries) {
+                        const auto& seq = entry.canonical_sequence;
+                        if (barcode.whitelist) {
+                            if (!available.contains(seq))
+                                throw std::invalid_argument("Annotation barcode outside selected population: " + role + "/" + seq);
+                            for (const auto& origin : entry.origins) {
+                                const auto key = origin_key(origin);
+                                if (!available.at(seq).contains(key))
+                                    throw std::invalid_argument("Annotation well outside selected population: " + role + "/" + origin.source + "/" + origin.id.value_or("?"));
+                                covered[seq].insert(key);
+                            }
+                            label(lookup, seq, sample);
+                        } else {
+                            initialize_pcr();
+                            const auto it = pcr_origins.find(seq);
+                            if (it == pcr_origins.end() || it->second.size() != 1 || entry.origins.size() != 1 ||
+                                !it->second.front().id || origin_key(it->second.front()) != origin_key(entry.origins.front()))
+                                throw std::invalid_argument("PCR annotation well is outside the selected population or has ambiguous physical identity: " + plate.name + "/" + seq);
+                            const auto& origin = it->second.front();
+                            auto& physical = mode.tier_pcr_annotations[role];
+                            const auto [found, inserted] = physical.emplace(seq, TierPcrAnnotation{origin.source, *origin.id, sample});
+                            if (!inserted && found->second.sample != sample)
+                                throw std::invalid_argument("Conflicting PCR tier annotations: " + role + "/" + seq);
+                        }
+                    }
+                }
+            }
+            for (const auto& [seq, keys] : covered) {
+                if (!direct_sequences.contains(seq) && keys != available.at(seq))
+                    throw std::invalid_argument("Annotation only covers some physical origins of a corrected barcode: " + role + "/" + seq + "; label all origins or use sequence:");
+            }
+        }
+    }
+    for (const auto& key : mode.configuration.at("output").value("partition_by", std::vector<std::string>{})) {
+        if (key.starts_with("sample.") && !mode.barcodes.contains(key) && !mode.tier_annotations.contains(key.substr(7)))
+            throw std::invalid_argument("Unknown or disabled tier sample partition: " + key);
+        if (key == "sample" && !mode.tier_annotations.empty())
+            throw std::invalid_argument("Tier annotations require sample.<role>, not the legacy sample partition");
+    }
+}
 
 }  // anonymous namespace
 
@@ -723,6 +889,61 @@ ResolvedRun resolve_configuration(
             index_extensions(registry_settings)
         );
 
+        // PCR populations describe vendor-assigned libraries, not an RG
+        // nucleotide matcher. Resolve here to catch configuration errors
+        // without opening sequencing input.
+        const auto ultima = mode.configuration.at("input").value("ultima", Json::object());
+        if (mode.configuration.at("input").value("platform", std::string()) == "ultima") {
+            std::set<std::string> compatible;
+            std::set<fs::path> compatible_paths;
+            const auto validate_pcr = [&](const Json& selection) {
+                auto opts = parse_index_options(selection, registry_settings);
+                opts.reverse_complement = false;
+                if (opts.indexes.empty() || !opts.sequences.empty()) {
+                    throw std::runtime_error("PCR selection requires index files");
+                }
+                const auto whitelist = registry.load(opts);
+                if (whitelist.entries.empty() || !whitelist.has_complete_ids() ||
+                    !whitelist.has_unique_qualified_ids()) {
+                    throw std::runtime_error("PCR registry requires unique, complete well identities");
+                }
+                for (const auto& entry : whitelist.entries) {
+                    if (entry.origins.size() != 1) {
+                        throw std::runtime_error("Ambiguous PCR sequence in explicit population: " + entry.canonical_sequence);
+                    }
+                }
+            };
+            if (ultima.contains("compatible_indexes")) {
+                const auto& names = ultima.at("compatible_indexes");
+                if (!names.is_array() || names.empty()) {
+                    throw std::runtime_error("Ultima compatible_indexes must be a nonempty array");
+                }
+                for (const auto& v : names) {
+                    const auto name = v.get<std::string>();
+                    if (name.empty() || !compatible.insert(name).second) {
+                        throw std::runtime_error("Empty or duplicate compatible PCR index set");
+                    }
+                    if (!compatible_paths.insert(registry.resolve(name, registry_settings.value("allow_custom_paths", true))).second) {
+                        throw std::runtime_error("Duplicate physical PCR registry: " + name);
+                    }
+                    validate_pcr(Json{{"indexes", Json::array({name})}});
+                }
+            }
+            if (ultima.contains("pcr_selection") && !ultima.at("pcr_selection").is_null()) {
+                const auto& selection = ultima.at("pcr_selection");
+                const auto opts = parse_index_options(selection, registry_settings);
+                for (const auto& item : opts.indexes) {
+                    if (!compatible.empty() && !compatible.contains(item.set)) {
+                        throw std::runtime_error("PCR selection outside compatible index sets: " + item.set);
+                    }
+                    if (item.ids && item.ids->empty()) {
+                        throw std::runtime_error("Empty PCR well subset: " + item.set);
+                    }
+                }
+                validate_pcr(selection);
+            }
+        }
+
         const auto barcode_definitions =
             object_or_empty(
                 mode.configuration,
@@ -817,6 +1038,9 @@ ResolvedRun resolve_configuration(
             }
         }
 
+        resolve_tier_annotations(mode, registry, registry_settings);
+        (void)compile_tier_output_annotations(mode);
+
         result.modes.push_back(
             std::move(mode)
         );
@@ -873,17 +1097,25 @@ nlohmann::json ResolvedMode::summary(
             barcode.summary(include_sequences);
     }
 
-    return {
-
+    Json result = {
         {"name", name},
-
-        {"mode_source",
-            source_file.string()},
-
+        {"mode_source", source_file.string()},
         {"configuration", configuration},
-
         {"barcodes", barcode_details}
     };
+    if (!tier_annotations.empty()) result["tier_annotations"] = tier_annotations;
+    if (!tier_pcr_annotations.empty()) {
+        result["tier_pcr_annotations"] = Json::object();
+        for (const auto& [role, physical] : tier_pcr_annotations) {
+            for (const auto& [sequence, annotation] : physical) {
+                result["tier_pcr_annotations"][role][sequence] = {
+                    {"index_set", annotation.source}, {"well", annotation.well},
+                    {"sample", annotation.sample}
+                };
+            }
+        }
+    }
+    return result;
 }
 
 

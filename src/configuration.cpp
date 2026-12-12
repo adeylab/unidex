@@ -1,7 +1,10 @@
 #include "unidex/configuration.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <sstream>
 #include <fstream>
+#include <iostream>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -126,7 +129,7 @@ void reject_reserved_fields(
 {
     for (
         const auto* key
-        : {"run", "mode", "modes", "name", "schema_version"}
+        : {"run", "mode", "modes", "mode_file", "name", "schema_version"}
     ) {
 
         if (overrides.contains(key)) {
@@ -208,6 +211,7 @@ struct SelectedMode {
     std::string name;
 
     Json overrides = Json::object();
+    fs::path mode_file;
 };
 
 
@@ -237,10 +241,17 @@ std::vector<SelectedMode> parse_mode_selection(
                 "Run configuration"
             ),
 
-            Json::object()
+            Json::object(),
+            run.contains("mode_file")
+                ? fs::path(require_string(run, "mode_file", "Run configuration"))
+                : fs::path{}
         });
 
     } else {
+
+        if (run.contains("mode_file")) {
+            throw std::runtime_error("Use mode_file inside each modes entry");
+        }
 
         const auto& modes = run.at("modes");
 
@@ -269,6 +280,7 @@ std::vector<SelectedMode> parse_mode_selection(
                 if (
                     key != "name"
                     && key != "overrides"
+                    && key != "mode_file"
                 ) {
 
                     throw std::runtime_error(
@@ -285,6 +297,10 @@ std::vector<SelectedMode> parse_mode_selection(
                 "name",
                 "Mode selection"
             );
+
+            if (item.contains("mode_file")) {
+                mode.mode_file = require_string(item, "mode_file", "Mode selection");
+            }
 
             if (item.contains("overrides")) {
 
@@ -530,34 +546,41 @@ ConfigurationResolver::ConfigurationResolver(
         true
     );
 
-    if (paths_.modes_directory.empty()) {
-
-        std::string modes = "modes";
-
-        if (
-            global_config_.contains("paths")
-            && global_config_.at("paths")
-                .contains("modes")
-        ) {
-
-            modes = require_string(
-                global_config_.at("paths"),
-                "modes",
-                "Global paths"
-            );
+    const auto configured = global_config_.value("paths", Json::object())
+        .value("modes", std::string("modes"));
+    const auto installed = resolve_path(paths_.installation_root, configured);
+    auto add_directory = [&](const fs::path& path, bool required) {
+        if (!fs::is_directory(path)) {
+            if (required) {
+                throw std::runtime_error("Modes directory not found: " + path.string());
+            }
+            return;
         }
+        const auto canonical = fs::canonical(path);
+        if (std::find(mode_directories_.begin(), mode_directories_.end(), canonical)
+                == mode_directories_.end()) {
+            mode_directories_.push_back(canonical);
+        }
+    };
 
-        paths_.modes_directory = resolve_path(
-            paths_.installation_root,
-            modes
-        );
+    official_modes_directory_ = installed;
+    add_directory(installed, false);
 
+    if (!paths_.modes_directory.empty()) {
+        paths_.modes_directory = fs::absolute(paths_.modes_directory).lexically_normal();
+        add_directory(paths_.modes_directory, true);
     } else {
-
-        paths_.modes_directory =
-            fs::absolute(paths_.modes_directory)
-                .lexically_normal();
+        paths_.modes_directory = installed;
     }
+
+    if (const char* search = std::getenv("UNIDEX_MODE_PATH")) {
+        std::istringstream stream(search);
+        std::string directory;
+        while (std::getline(stream, directory, ':')) {
+            if (!directory.empty()) add_directory(directory, true);
+        }
+    }
+
 }
 
 
@@ -582,84 +605,70 @@ ConfigurationResolver::global_config() const noexcept
 std::vector<std::string>
 ConfigurationResolver::list_modes() const
 {
-    if (!fs::is_directory(paths_.modes_directory)) {
-
-        throw std::runtime_error(
-            "Modes directory not found: "
-            + paths_.modes_directory.string()
-        );
-    }
-
-    std::vector<std::string> names;
-
-    for (
-        const auto& entry
-        : fs::directory_iterator(
-            paths_.modes_directory
-          )
-    ) {
-
-        if (
-            !entry.is_regular_file()
-            || entry.path().extension() != ".json"
-        ) {
-            continue;
-        }
-
-        const auto name =
-            entry.path().stem().string();
-
-        if (valid_name(name)) {
-
-            names.push_back(name);
+    std::set<std::string> names;
+    for (const auto& directory : mode_directories_) {
+        for (const auto& entry : fs::directory_iterator(directory)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".json") {
+                const auto name = entry.path().stem().string();
+                if (valid_name(name)) names.insert(name);
+            }
         }
     }
-
-    std::sort(
-        names.begin(),
-        names.end()
-    );
-
-    return names;
+    // Check each discovered name so listing does not hide ambiguities.
+    for (const auto& name : names) (void)mode_path(name);
+    return {names.begin(), names.end()};
 }
 
 
-std::filesystem::path
-ConfigurationResolver::mode_path(
-    const std::string& name
+std::filesystem::path ConfigurationResolver::mode_path(
+    const std::string& name,
+    const fs::path& explicit_file
 ) const
 {
     if (!valid_name(name)) {
-
-        throw std::runtime_error(
-            "Invalid mode name: " + name
-        );
+        throw std::runtime_error("Invalid mode name: " + name);
     }
-
-    const auto path =
-        paths_.modes_directory
-        / (name + ".json");
-
-    if (!fs::is_regular_file(path)) {
-
-        throw std::runtime_error(
-            "Unknown mode: "
-            + name
-            + " (searched "
-            + path.string()
-            + ")"
-        );
+    if (!explicit_file.empty()) {
+        if (explicit_file.extension() != ".json"
+            || explicit_file.stem().string() != name
+            || !fs::is_regular_file(explicit_file)) {
+            throw std::runtime_error("Invalid explicit mode file for " + name
+                + ": " + explicit_file.string());
+        }
+        return fs::canonical(explicit_file);
     }
-
-    return path;
+    std::set<fs::path> matches;
+    for (const auto& directory : mode_directories_) {
+        const auto candidate = directory / (name + ".json");
+        if (fs::is_regular_file(candidate)) matches.insert(fs::canonical(candidate));
+    }
+    if (matches.empty()) {
+        throw std::runtime_error("Unknown mode: " + name);
+    }
+    const auto official = official_modes_directory_ / (name + ".json");
+    if (fs::is_regular_file(official)) {
+        const auto selected = fs::canonical(official);
+        if (matches.size() > 1) {
+            std::cerr << "UniDex WARNING: official mode " << name
+                      << " takes precedence over custom files; "
+                      << "use an explicit JSON path to select a custom mode\n";
+        }
+        return selected;
+    }
+    if (matches.size() > 1) {
+        std::string message = "Ambiguous mode: " + name + "; specify mode_file:";
+        for (const auto& path : matches) message += "\n  " + path.string();
+        throw std::runtime_error(message);
+    }
+    return *matches.begin();
 }
 
-
 nlohmann::json ConfigurationResolver::load_mode(
-    const std::string& name
+    const std::string& name,
+    const fs::path& explicit_file
 ) const
 {
-    const auto path = mode_path(name);
+    const auto path = mode_path(name, explicit_file);
 
     auto document =
         strip_comments(load_json_file(path));
@@ -755,6 +764,7 @@ MergedRun ConfigurationResolver::merge_run(
     Json shared_overrides = run;
 
     shared_overrides.erase("mode");
+    shared_overrides.erase("mode_file");
     shared_overrides.erase("modes");
     shared_overrides.erase("run");
     shared_overrides.erase("schema_version");
@@ -766,8 +776,13 @@ MergedRun ConfigurationResolver::merge_run(
 
     for (const auto& selection : selected) {
 
-        const auto mode =
-            load_mode(selection.name);
+        const auto source = mode_path(
+            selection.name,
+            selection.mode_file.empty() ? fs::path{} :
+                resolve_path(absolute_run_file.parent_path(), selection.mode_file)
+        );
+
+        const auto mode = load_mode(selection.name, source);
 
         auto merged = merge_configurations(
             global_config_,
@@ -798,7 +813,7 @@ MergedRun ConfigurationResolver::merge_run(
         resolved_mode.name = selection.name;
 
         resolved_mode.source_file =
-            mode_path(selection.name);
+            source;
 
         resolved_mode.configuration =
             std::move(merged);

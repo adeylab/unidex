@@ -30,6 +30,9 @@ struct AssembledOutput {
         partition_values;
 
     std::uint64_t counter = 0;
+
+    // One label per annotated molecular role; never a Cartesian expansion.
+    std::map<std::string, std::string> tier_samples;
 };
 
 class OutputAssembler {
@@ -60,7 +63,8 @@ private:
         Barcode,
         BarcodeCombination,
         Constant,
-        Sample
+        Sample,
+        TierSample
     };
 
     struct TagBinding {
@@ -77,6 +81,7 @@ private:
         std::string separator;
 
         std::string constant;
+        std::string tier_role;
     };
 
     std::string render_tag(
@@ -90,6 +95,10 @@ private:
     BarcodeRepresentationResolver resolver_;
 
     SampleAnnotation annotation_;
+
+    TierAnnotationMap tier_annotations_;
+    std::vector<std::string> annotation_roles_;
+    std::string annotation_separator_;
 
     OutputLayout layout_ =
         OutputLayout::SingleEnd;

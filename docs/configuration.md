@@ -92,3 +92,140 @@ Named TSV and legacy two-column annotation files are also supported through `ann
 | `--qualify-mode MODE --qualification-output DIR` | Mode qualification |
 
 Execution-stage flags are used with `--run-config`; use one stage per command. See `unidex --help` for installed options and dependencies.
+
+## Pre-execution inspection and validation
+
+See the [Pre-execution Inspection and Validation guide](pre_execution.md) for configuration inspection, synthetic molecular testing, physical input preflight, limited execution and recommended validation workflows.
+
+
+### Ultima compatible PCR populations
+
+`input.ultima.compatible_indexes` is an optional nonempty array of registered
+index names or absolute external index file paths. If omitted, automatic PCR
+annotation searches registered `pcr_ultima_*` index files as before. If supplied,
+only these populations are used for automatic annotation. Otherwise eligible
+unknown or ambiguous PCR libraries remain selected under automatic discovery;
+observed vendor read counts and the minimum-read threshold still determine
+selection. An explicit input manifest remains authoritative for file selection.
+
+`input.ultima.pcr_selection` is null (automatic) or an object with `indexes`,
+which can contain whole-set names/paths and `{ "name": "...", "ids": [...] }`
+subsets. Explicit sets must belong to the effective compatible list when it
+is present; use the same names or paths. Explicit selections bypass the
+minimum-read threshold and report expected but missing wells. The optional
+`identifier_column` identifies the expected vendor barcode ID metadata field;
+observed RG identity remains authoritative. These settings do not introduce
+sequence matching for metadata-derived PCR roles.
+
+## Tier-specific sample annotations (RC2 development)
+
+Tier annotations describe independent sample or condition labels for existing
+molecular barcode roles. They do **not** modify the selected barcode population,
+matching parameters, cell identity, read naming, or molecular assignment policy.
+Any role defined by the mode can be annotated; no particular role names or
+number of tiers are required. Labels may be reused across different tiers.
+
+```json
+{
+    "annotations": {
+        "enabled": true,
+        "tiers": {
+            "index1": {
+                "Biological_A": ["i7_TruLig_plate1[A01:H01]"],
+                "Biological_B": ["i7_TruLig_plate1[A02:H02]"]
+            },
+            "index2": {
+                "Condition_A": ["i5_Nex_plate1[A01:H06]"],
+                "Condition_B": ["i5_Nex_plate1[A07:H12]"]
+            }
+        }
+    },
+    "output": {
+        "partition_by": ["sample.index1", "sample.index2"]
+    }
+}
+```
+
+The appropriate index sets must also be present in the run-wide barcode
+population. Selection syntax is `set`, `set[well]`, `set[A01:H01]`,
+`set[A01:H02,A05:H06]`, or an absolute external index path followed by the
+same optional brackets. Ranges are inclusive rectangles; row and column
+coordinates must be ascending. A single non-coordinate registry identifier
+can also be used in brackets. For inline barcodes, `sequence:ACGT` refers to the
+selected **canonical** sequence (before any configured reverse complementation).
+If a corrected sequence has multiple physical origins, a well-based label must
+cover all selected origins with the same sample; alternatively explicitly
+annotate the canonical sequence. Missing wells and conflicting labels fail
+configuration resolution.
+
+Metadata-derived roles support `id:<actual-metadata-identity>` selectors. For
+an Ultima RG role (regardless of its role name), physical PCR well selectors
+are also supported. Their population comes from `input.ultima.pcr_selection`
+when explicit, or the compatible PCR registries when automatic. At execution,
+physical well labels are reconciled against the selected manifest and observed
+RG, not the expected registry identifier. Missing physical libraries do not
+introduce reads; ambiguous discovered well identities cause an error. A direct
+metadata ID has no sequence whitelist and is annotated only when it is observed.
+
+Labels consist of letters, digits, underscores, periods or hyphens; `All` and
+`unassigned` (case-insensitive) are reserved. An included barcode without a
+named label receives `unassigned` for its annotated tier. This does not exclude
+it, replicate the molecule, or make it belong to every named sample.
+
+`output.partition_by` accepts `sample.<role>` for any annotated role, in any
+combination with other annotated roles, raw barcode roles or `mode`. An empty
+partition list retains all molecules together. Partition templates may use
+`{partition}` or the corresponding `{sample.<role>}` placeholders when those
+roles are included in `partition_by`. The existing output filename collision
+checks still apply. Legacy annotations and the legacy `sample` partition
+remain supported; do not mix legacy rules and tier definitions in a single
+mode. This first native increment does not add tier labels to read names or
+alignment tags. It records the label map in resolved configuration and counts
+in `_unidex_qc.json` under each mode's `tier_sample_statistics`, with a separate
+summary for each tier and pairwise combinations. Each tier and each pair sums
+to the emitted molecule count, including `unassigned`.
+
+The redesigned Excel sample interface, tier-specific dashboard plots, and
+merging tier definitions across repeated-mode configuration files are subsequent
+updates. For this native increment, define tiers directly in JSON and combine
+annotations for the same mode in one configuration.
+
+### Independent tier annotation in read names and alignment tags
+
+Tier-specific sample annotations can be emitted without partitioning output by
+that tier. For example, partition by a ligation condition, while appending
+biological sample labels from a different barcode role:
+
+```json
+{
+  "read_names": {
+    "annotation_order": ["sample.TN5"],
+    "annotation_separator": ":"
+  },
+  "output": {
+    "partition_by": ["sample.LIG"],
+    "alignment_tags": {
+      "bs": {"source": "sample.TN5"},
+      "lc": {"source": "sample.LIG"}
+    }
+  }
+}
+```
+
+Use the actual role names in the selected mode. The ordered suffix is appended
+to the fully rendered original read name (including its counter) for assigned
+records, in FASTQ, BAM and CRAM; both mates share the same name. An empty or
+absent effective `annotation_order` preserves the previous naming convention.
+Each field must refer to an enabled annotated tier and may appear only once.
+The default separator is `:`; supported separators are `:`, `_`, `|`, `-` and
+`.`. Sample IDs in the appended tiers must not contain the chosen separator.
+Unlabeled but included barcodes emit `unassigned`. Suffixes do not modify
+molecular identity, barcode correction, counters or partition membership.
+Downstream parsers must allow extra trailing read-name fields when enabled;
+BAM/CRAM retain their existing 254-character QNAME limit.
+
+Tier alignment tags are SAM `Z` string tags with `source: "sample.<role>"`.
+Do not use `RG`, replace an existing molecular tag, or add barcode-specific
+fields to a tier annotation tag definition. Lowercase custom tags such as
+`bs` and `lc` are recommended. FASTQ has no alignment-tag fields; use the
+read-name suffix for FASTQ. The legacy annotation interface is unchanged.

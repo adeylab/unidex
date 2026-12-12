@@ -491,19 +491,6 @@ PCRAnnotationMap load_automatic_pcr_annotations(
 
     PCRAnnotationMap result;
 
-    if (!fs::exists(directory)) {
-
-        return result;
-    }
-
-    if (!fs::is_directory(directory)) {
-
-        throw std::runtime_error(
-            "Index registry is not a directory: "
-            + directory.string()
-        );
-    }
-
     auto extensions =
         registry_settings.value(
             "extensions",
@@ -525,6 +512,46 @@ PCRAnnotationMap load_automatic_pcr_annotations(
 
             extension = "." + extension;
         }
+    }
+
+    const auto settings = config.at("input").value("ultima", Json::object());
+    if (settings.contains("compatible_indexes")) {
+        const auto& names = settings.at("compatible_indexes");
+        if (!names.is_array() || names.empty()) {
+            throw std::runtime_error("Ultima compatible_indexes must be a nonempty array");
+        }
+        std::set<std::string> seen;
+        std::set<fs::path> paths;
+        IndexRegistry registry(directory, extensions);
+        for (const auto& value : names) {
+            const auto name = value.get<std::string>();
+            if (name.empty() || !seen.insert(name).second) {
+                throw std::runtime_error("Empty or duplicate compatible PCR index set");
+            }
+            if (!paths.insert(registry.resolve(name, registry_settings.value("allow_custom_paths", true))).second) {
+                throw std::runtime_error("Duplicate physical PCR registry: " + name);
+            }
+            const auto identities = load_pcr_selection(
+                run, Json{{"indexes", Json::array({name})}}, identifier_column);
+            recognized_sets.push_back({{"name", name}, {"wells", identities.size()}});
+            for (const auto& [sequence, identity] : identities) {
+                result[sequence].push_back(identity);
+            }
+        }
+        return result;
+    }
+
+    if (!fs::exists(directory)) {
+
+        return result;
+    }
+
+    if (!fs::is_directory(directory)) {
+
+        throw std::runtime_error(
+            "Index registry is not a directory: "
+            + directory.string()
+        );
     }
 
     std::set<std::string> names;
@@ -668,6 +695,17 @@ void reconcile_ultima_inputs(
     std::map<std::string, PCRIdentity> expected;
 
     if (explicit_selection) {
+        if (settings.contains("compatible_indexes")) {
+            const auto names = settings.at("compatible_indexes").get<std::vector<std::string>>();
+            if (names.empty()) throw std::runtime_error("Empty compatible PCR index population");
+            const auto options = parse_index_options(settings.at("pcr_selection"), Json::object());
+            for (const auto& item : options.indexes) {
+                if (std::find(names.begin(), names.end(), item.set) == names.end()) {
+                    throw std::runtime_error("PCR selection outside compatible index sets: " + item.set);
+                }
+                if (item.ids && item.ids->empty()) throw std::runtime_error("Empty PCR well subset: " + item.set);
+            }
+        }
 
         expected =
             load_pcr_selection(

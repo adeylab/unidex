@@ -1,4 +1,5 @@
 #include <CLI/CLI.hpp>
+#include "unidex/cli_help.hpp"
 #include "unidex/index_registry.hpp"
 #include "unidex/configuration.hpp"
 #include "unidex/resolved_configuration.hpp"
@@ -148,6 +149,8 @@ std::string python_executable()
 
 int main(int argc, char** argv)
 {
+    if (const int status = unidex::cli_help::dispatch(argc, argv); status >= 0) return status;
+
     CLI::App app{
         "UniDex: high-performance universal sequencing demultiplexer"
     };
@@ -231,6 +234,10 @@ int main(int argc, char** argv)
     std::string generate_config;
     std::string convert_config;
     std::string workbook_output;
+    bool generate_mode_designer = false;
+    std::string build_mode;
+    std::string export_mode;
+    std::string designer_platform;
 
     std::string qualification_output;
 
@@ -272,6 +279,13 @@ int main(int argc, char** argv)
         "--convert-config", convert_config,
         "Convert between a JSON run configuration and Excel"
     );
+    auto* build_mode_option = app.add_option(
+        "--build-mode", build_mode, "Build an assay mode JSON from Excel");
+    auto* export_mode_option = app.add_option(
+        "--export-mode", export_mode, "Export an assay mode to Excel");
+    app.add_option("--platform", designer_platform,
+        "Platform for a blank mode designer: illumina or ultima")
+        ->needs(export_mode_option)->check(CLI::IsMember(std::vector<std::string>{"illumina", "ultima"}, CLI::ignore_case));
     app.add_option(
         "--output", workbook_output,
         "Output filename for configuration generation or conversion"
@@ -432,7 +446,7 @@ int main(int argc, char** argv)
     app.add_option(
         "--modes-dir",
         modes_directory,
-        "Override the JSON mode directory"
+        "Add a JSON mode search directory"
     );
 
     app.add_option(
@@ -499,6 +513,7 @@ int main(int argc, char** argv)
         qualification_option,
         generate_config_option,
         convert_config_option,
+        build_mode_option, export_mode_option,
         run_config_option
     };
 
@@ -510,10 +525,41 @@ int main(int argc, char** argv)
         }
     }
 
-    CLI11_PARSE(app, argc, argv);
+    // Normalize an omitted optional export argument before CLI11 validation.
+    // The empty-value marker cannot be a valid mode name or JSON path.
+    std::vector<std::string> normalized;
+    normalized.reserve(static_cast<std::size_t>(argc) * 2);
+    normalized.emplace_back(argv[0]);
+    bool end_options = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        normalized.push_back(arg);
+        if (arg == "--") end_options = true;
+        if (!end_options && arg == "--export-mode" &&
+            (i + 1 == argc || std::string(argv[i+1]).starts_with("--"))) {
+            normalized.emplace_back("/:");
+        }
+    }
+    std::vector<char*> normalized_argv;
+    for (auto& value : normalized) normalized_argv.push_back(value.data());
+    normalized_argv.push_back(nullptr);
+    CLI11_PARSE(app, static_cast<int>(normalized.size()), normalized_argv.data());
+    if (export_mode == "/:") {
+        generate_mode_designer = true;
+        export_mode.clear();
+    }
 
-    if (!workbook_output.empty() && generate_config.empty() && convert_config.empty()) {
-        std::cerr << "ERROR: --output requires --generate-config or --convert-config\n";
+    if (generate_mode_designer && designer_platform.empty()) {
+        std::cerr << "ERROR: Blank --export-mode requires --platform illumina or ultima\n";
+        return EXIT_FAILURE;
+    }
+    if (!designer_platform.empty() && !generate_mode_designer) {
+        std::cerr << "ERROR: --platform is only for blank --export-mode; existing modes determine their own platform\n";
+        return EXIT_FAILURE;
+    }
+    if (!workbook_output.empty() && generate_config.empty() && convert_config.empty()
+        && !generate_mode_designer && build_mode.empty() && export_mode.empty()) {
+        std::cerr << "ERROR: --output requires a configuration or mode designer action\n";
         return EXIT_FAILURE;
     }
     if (!run_configs.empty()) {
@@ -624,6 +670,7 @@ int main(int argc, char** argv)
         || !qualify_mode.empty()
         || !generate_config.empty()
         || !convert_config.empty()
+        || generate_mode_designer || !build_mode.empty() || !export_mode.empty()
     ) {
 
         try {
@@ -649,6 +696,28 @@ int main(int argc, char** argv)
             unidex::ConfigurationResolver resolver(
                 paths
             );
+
+            if (generate_mode_designer || !build_mode.empty() || !export_mode.empty()) {
+                std::vector<std::string> args = {
+                    python_executable(),
+                    (paths.installation_root / "configuration" / "mode_designer.py").string(),
+                    "--unidex", fs::canonical("/proc/self/exe").string(),
+                    "--global-config", resolver.paths().global_config.string()
+                };
+                if (!modes_directory.empty()) args.insert(args.end(), {"--modes-dir", modes_directory});
+                if (!index_directory.empty()) args.insert(args.end(), {"--index-dir", index_directory});
+                if (!workbook_output.empty()) args.insert(args.end(), {"--output", workbook_output});
+                if (generate_mode_designer) args.insert(args.end(), {"--generate", "--platform", designer_platform});
+                else if (!build_mode.empty()) args.insert(args.end(), {"--build", build_mode});
+                else {
+                    const auto path = fs::path(export_mode);
+                    const bool explicit_path = path.extension() == ".json";
+                    args.insert(args.end(), {"--export", resolver.mode_path(
+                        explicit_path ? path.stem().string() : export_mode,
+                        explicit_path ? path : fs::path{}).string()});
+                }
+                return execute_helper_process(args) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+            }
 
             if (!generate_config.empty() || !convert_config.empty()) {
                 std::vector<std::string> args = {
@@ -680,7 +749,12 @@ int main(int argc, char** argv)
 
                     python_executable(),
                     script.string(),
-                    qualify_mode,
+                    resolver.mode_path(
+                        fs::path(qualify_mode).extension() == ".json"
+                            ? fs::path(qualify_mode).stem().string() : qualify_mode,
+                        fs::path(qualify_mode).extension() == ".json"
+                            ? fs::path(qualify_mode) : fs::path{}
+                    ).string(),
                     "--unidex",
                     fs::canonical("/proc/self/exe").string(),
                     "--modes-dir",
@@ -815,12 +889,16 @@ int main(int argc, char** argv)
 
                 if (json_output) {
 
+                    std::vector<std::string> directories;
+                    for (const auto& directory : resolver.mode_directories())
+                        directories.push_back(directory.string());
                     nlohmann::json output = {
 
                         {"directory",
                             resolver.paths()
                                 .modes_directory.string()},
 
+                        {"directories", directories},
                         {"count", names.size()},
 
                         {"modes", names}
@@ -846,7 +924,12 @@ int main(int argc, char** argv)
             if (!mode_info.empty()) {
 
                 std::cout
-                    << resolver.load_mode(mode_info)
+                    << resolver.load_mode(
+                        fs::path(mode_info).extension() == ".json"
+                            ? fs::path(mode_info).stem().string() : mode_info,
+                        fs::path(mode_info).extension() == ".json"
+                            ? fs::path(mode_info) : fs::path{}
+                    )
                         .dump(4)
                     << '\n';
 
@@ -1381,7 +1464,7 @@ int main(int argc, char** argv)
             : EXIT_FAILURE;
     }
 
-    std::cout << app.help();
+    std::cout << unidex::cli_help::overview;
 
     return EXIT_SUCCESS;
 }

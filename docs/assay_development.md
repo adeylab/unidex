@@ -75,3 +75,7 @@ Inspect representative raw reads to confirm barcode family and orientation, then
 ## Documentation and maintenance
 
 Record the intended library preparation, platform, barcode sets and orientations, read architecture, chosen tolerances, qualification evidence and limitations. Preserve the exact run configuration and resolved whitelist used for a reference experiment. Regenerate workbooks after changing mode or index files. Update mode comments to match defaults (rather than stating that a run must supply sets when defaults are populated).
+
+## Pre-execution inspection and validation
+
+See the [Pre-execution Inspection and Validation guide](pre_execution.md) for configuration inspection, synthetic molecular testing, physical input preflight, limited execution and recommended validation workflows.

@@ -86,8 +86,18 @@ public:
     std::vector<std::string> list_modes() const;
 
     nlohmann::json load_mode(
-        const std::string& name
+        const std::string& name,
+        const std::filesystem::path& explicit_file = {}
     ) const;
+
+    std::filesystem::path mode_path(
+        const std::string& name,
+        const std::filesystem::path& explicit_file = {}
+    ) const;
+
+    const std::vector<std::filesystem::path>& mode_directories() const noexcept {
+        return mode_directories_;
+    }
 
     MergedRun merge_run(
         const std::filesystem::path& run_file,
@@ -106,9 +116,8 @@ private:
 
     nlohmann::json global_config_;
 
-    std::filesystem::path mode_path(
-        const std::string& name
-    ) const;
+    std::vector<std::filesystem::path> mode_directories_;
+    std::filesystem::path official_modes_directory_;
 };
 
 }  // namespace unidex

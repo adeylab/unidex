@@ -60,7 +60,7 @@ def ingest(
 
         "run": "synthetic_manifest_test",
 
-        "mode": "sciMET_ultima_UG100",
+        "mode": str(data.write_test_mode()),
 
         "paths": {
             "indexes": str(data.indexes)
@@ -105,7 +105,8 @@ def ingest(
 
         env={
             **os.environ,
-            "UNIDEX_ROOT": str(ROOT)
+            "UNIDEX_ROOT": str(ROOT),
+            "UNIDEX_MODE_PATH": str(data.root / "modes")
         }
     )
 

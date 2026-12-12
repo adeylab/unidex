@@ -10,6 +10,9 @@
     "required_streams": [
       "R1"
     ],
+    "ultima": {
+      "compatible_indexes": ["pcr_ultima_plate1"]
+    },
     "streams": {
       "R1": {
         "source": "alignment_sequence"

@@ -4,6 +4,8 @@ import argparse
 import copy
 import json
 import sys
+import subprocess
+import tempfile
 
 from collections import defaultdict
 from pathlib import Path
@@ -72,6 +74,14 @@ def absolute_paths(document, source):
 
     result = copy.deepcopy(document)
 
+    if "mode_file" in result:
+        path = Path(result["mode_file"])
+        result["mode_file"] = str((source.parent / path).resolve())
+
+    for mode in result.get("modes", []):
+        if "mode_file" in mode:
+            mode["mode_file"] = str((source.parent / Path(mode["mode_file"])).resolve())
+
     annotations = result.get("annotations", {})
 
     if annotations.get("file"):
@@ -87,7 +97,30 @@ def absolute_paths(document, source):
     return result
 
 
+def pin_mode(document, command):
+    """Resolve only the selector, without requiring full barcode populations."""
+    if "mode" not in document:
+        raise ValueError("Aggregation inputs must select one mode")
+    probe = {"run": document["run"], "mode": document["mode"]}
+    if "mode_file" in document:
+        probe["mode_file"] = document["mode_file"]
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "selector.json"
+        path.write_text(json.dumps(probe))
+        proc = subprocess.run(
+            [*command, "--run-config", str(path), "--show-config"],
+            capture_output=True, text=True
+        )
+        if proc.returncode:
+            raise ValueError(proc.stderr.strip() or proc.stdout.strip())
+        document["mode_file"] = json.loads(proc.stdout)["modes"][0]["mode_source"]
+    return document
+
+
 def merge_same_mode(documents, command):
+    if len({d.get("mode_file") for d in documents}) != 1:
+        raise ValueError("Conflicting source files for mode " + documents[0]["mode"])
+
 
     if len(documents) == 1:
 
@@ -286,7 +319,7 @@ def aggregate(paths, command, combined_name=None):
         for path in paths
     ]
     documents = [
-        absolute_paths(document, path)
+        pin_mode(absolute_paths(document, path), command)
         for document, path in zip(originals, paths)
     ]
 
@@ -413,6 +446,7 @@ def aggregate(paths, command, combined_name=None):
 
         modes.append({
             "name": mode,
+            "mode_file": overrides.pop("mode_file"),
             "overrides": overrides
         })
 
@@ -421,6 +455,7 @@ def aggregate(paths, command, combined_name=None):
         result = {
             "run": run_name,
             "mode": modes[0]["name"],
+            "mode_file": modes[0]["mode_file"],
             **modes[0]["overrides"]
         }
 

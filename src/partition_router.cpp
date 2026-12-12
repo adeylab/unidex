@@ -167,6 +167,7 @@ PartitionRouter::PartitionRouter(
         if (
             role != "sample"
             && !mode.barcodes.contains(role)
+            && !(role.starts_with("sample.") && mode.tier_annotations.contains(role.substr(7)))
         ) {
 
             throw std::invalid_argument(

@@ -384,6 +384,15 @@
                     "type": "string",
                     "minLength": 1
                 },
+                "compatible_indexes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                },
                 "pcr_selection": {
                     "anyOf": [
                         {
@@ -1879,6 +1888,23 @@
                     },
                     "uniqueItems": true
                 },
+                "annotation_order": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "pattern": "^sample\\.[A-Za-z0-9_.-]+$"
+                    },
+                    "uniqueItems": true
+                },
+                "annotation_separator": {
+                    "enum": [
+                        ":",
+                        "_",
+                        "|",
+                        "-",
+                        "."
+                    ]
+                },
                 "metadata_format": {
                     "type": "string",
                     "minLength": 1
@@ -2004,6 +2030,29 @@
                     },
                     "additionalProperties": false
                 },
+                "tiers": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^_comment": {},
+                        "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                            "type": "object",
+                            "patternProperties": {
+                                "^_comment": {},
+                                "^(?!_comment)[A-Za-z0-9_.-]+$": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    "minItems": 1,
+                                    "uniqueItems": true
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "file": {
                     "anyOf": [
                         {
@@ -2045,15 +2094,24 @@
             "type": "object",
             "properties": {
                 "source": {
-                    "enum": [
-                        "barcode",
-                        "barcode_combination",
-                        "sample",
-                        "annotation",
-                        "umi",
-                        "metadata",
-                        "constant",
-                        "original_tag"
+                    "type": "string",
+                    "anyOf": [
+                        {
+                            "enum": [
+                                "barcode",
+                                "barcode_combination",
+                                "sample",
+                                "annotation",
+                                "umi",
+                                "metadata",
+                                "constant",
+                                "original_tag"
+                            ]
+                        },
+                        {
+                            "type": "string",
+                            "pattern": "^sample\\.[A-Za-z0-9_.-]+$"
+                        }
                     ]
                 },
                 "id": {
@@ -2618,6 +2676,10 @@
                 "name": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_.-]+$"
+                },
+                "mode_file": {
+                    "type": "string",
+                    "minLength": 1
                 },
                 "overrides": {
                     "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/mode_overrides"

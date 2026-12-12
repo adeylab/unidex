@@ -23,7 +23,7 @@ The development module is `unidex/cpp-dev`; it must expose the correct executabl
 
 ## Proposed candidate deployment
 
-Target release: `2.0.0-rc1`, not yet tagged or published. Before tagging:
+Release candidate: `2.0.0-rc2`. Release qualification checklist:
 
 - Confirm Git working-tree changes and review the deletion of `tn5_ult_plate1` and all references to that name. Retain historical configurations outside active registry definitions; do not silently change archived evidence.
 - Validate syntax for global and mode JSON. Reconcile run schema with native path override support if still outstanding. Confirm the new workbook layout generates correctly and that the custom partition cell in Advanced Settings imports correctly. Check representative native configuration resolution and a limited execution where necessary.

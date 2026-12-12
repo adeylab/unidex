@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -93,6 +94,34 @@ std::string expected_rg(
     ).get<std::string>();
 }
 
+
+// Resolve physical PCR well labels to the actual run-specific RG. No
+// registry-provided expected identifier is used to label molecules.
+void reconcile_tier_pcr_annotations(ResolvedMode& mode, const InputManifest& manifest)
+{
+    if (mode.tier_pcr_annotations.empty()) return;
+    if (manifest.platform != "ultima")
+        throw std::runtime_error("Physical PCR annotations require an Ultima input manifest");
+    for (const auto& [role, physical] : mode.tier_pcr_annotations) {
+        auto& lookup = mode.tier_annotations.at(role);
+        for (const auto& group : manifest.groups) {
+            const auto& metadata = group.ultima_metadata;
+            const auto sequence = normalize_sequence(metadata.at("sequence").get<std::string>());
+            const auto found = physical.find(sequence);
+            if (found == physical.end()) continue;
+            const auto& annotation = found->second;
+            if (!metadata.contains("index_set") || metadata.at("index_set") != annotation.source ||
+                !metadata.contains("well") || metadata.at("well") != annotation.well) {
+                throw std::runtime_error("Cannot uniquely reconcile annotated PCR well " +
+                    annotation.source + "/" + annotation.well + " in input group " + group.id);
+            }
+            const auto observed = expected_rg(group);
+            const auto [it, inserted] = lookup.emplace(observed, annotation.sample);
+            if (!inserted && it->second != annotation.sample)
+                throw std::runtime_error("Conflicting tier annotation for observed RG: " + role + "/" + observed);
+        }
+    }
+}
 
 void check_mode_execution_scope(
     const ResolvedMode& mode
@@ -464,6 +493,11 @@ struct ModeContext {
 
     bool sample_counts_enabled = false;
 
+    bool tier_counts_enabled = false;
+    std::map<std::string, std::map<std::string, std::uint64_t>> tier_counts;
+    using LabelPair = std::pair<std::string, std::string>;
+    std::map<LabelPair, std::map<LabelPair, std::uint64_t>> tier_pair_counts;
+
     bool retire_by_pcr = false;
 
     std::uint64_t matched = 0;
@@ -503,7 +537,8 @@ struct ModeContext {
           )
     {
         sample_counts_enabled =
-            mode.configuration
+            mode.tier_annotations.empty()
+            && mode.configuration
                 .value("annotations", Json::object())
                 .value("enabled", false)
             && mode.configuration
@@ -512,6 +547,23 @@ struct ModeContext {
             && mode.configuration
                 .value("qc", Json::object())
                 .value("sample_counts", true);
+        tier_counts_enabled = !mode.tier_annotations.empty()
+            && mode.configuration.value("qc", Json::object()).value("enabled", true)
+            && mode.configuration.value("qc", Json::object()).value("sample_counts", true);
+        if (tier_counts_enabled) {
+            for (const auto& [role, definitions] : mode.configuration.at("annotations").at("tiers").items()) {
+                auto& counts = tier_counts[role];
+                counts["unassigned"] = 0;
+                for (const auto& [sample, selectors] : definitions.items()) {
+                    (void)selectors;
+                    counts[sample] = 0;
+                }
+            }
+            for (auto first = tier_counts.begin(); first != tier_counts.end(); ++first) {
+                for (auto second = std::next(first); second != tier_counts.end(); ++second)
+                    tier_pair_counts[{first->first, second->first}];
+            }
+        }
 
         if (!ultima) {
 
@@ -559,7 +611,7 @@ Json execute_serial(
 {
     const auto start = Clock::now();
 
-    const auto resolved =
+    auto resolved =
         resolve_configuration(merged);
 
     const auto validation =
@@ -722,6 +774,10 @@ Json execute_serial(
         }
     }
 
+    for (auto& selected : resolved.modes) {
+        reconcile_tier_pcr_annotations(selected, manifest);
+    }
+
     std::cerr
         << "UniDex: preflight of "
         << manifest.groups.size()
@@ -797,9 +853,14 @@ Json execute_serial(
     output_options.writer_threads = 1;
 
     if (ultima) {
-
-        output_options.metadata_values["PCR"] =
-            read_groups;
+        for (const auto& selected : resolved.modes) {
+            for (const auto& [role, barcode] : selected.barcodes) {
+                const auto source = barcode.configuration.value("source", Json::object());
+                if (source.value("type", std::string()) == "alignment_tag" &&
+                    source.value("tag", std::string()) == "RG")
+                    output_options.metadata_values[role] = read_groups;
+            }
+        }
     }
 
     std::vector<std::unique_ptr<ModeContext>> contexts;
@@ -2039,6 +2100,14 @@ Json execute_serial(
 
             ++context.sample_counts[assembled.sample];
         }
+        if (context.tier_counts_enabled) {
+            for (auto first = assembled.tier_samples.begin(); first != assembled.tier_samples.end(); ++first) {
+                ++context.tier_counts.at(first->first).at(first->second);
+                for (auto second = std::next(first); second != assembled.tier_samples.end(); ++second) {
+                    ++context.tier_pair_counts.at({first->first, second->first})[{first->second, second->second}];
+                }
+            }
+        }
 
         const auto records =
             assembled.bundle.second
@@ -2620,6 +2689,36 @@ Json execute_serial(
             };
         }
 
+        if (context->tier_counts_enabled) {
+            Json tiers = Json::object();
+            Json pairs = Json::array();
+            for (const auto& [role, counts] : context->tier_counts) {
+                std::uint64_t total = 0;
+                for (const auto& [sample, count] : counts) { (void)sample; total += count; }
+                if (total != context->emitted)
+                    throw std::runtime_error("Tier sample count accounting mismatch: " + role);
+                tiers[role] = {
+                    {"sample_counts", counts}, {"total", total},
+                    {"unassigned", counts.at("unassigned")},
+                    {"assigned_to_sample", total - counts.at("unassigned")}
+                };
+            }
+            for (const auto& [roles, counts] : context->tier_pair_counts) {
+                std::uint64_t total = 0;
+                Json cells = Json::array();
+                for (const auto& [labels, count] : counts) {
+                    total += count;
+                    cells.push_back({{"first_sample", labels.first}, {"second_sample", labels.second}, {"bundles", count}});
+                }
+                if (total != context->emitted)
+                    throw std::runtime_error("Cross-tier sample count accounting mismatch");
+                pairs.push_back({{"first_role", roles.first}, {"second_role", roles.second}, {"total", total}, {"counts", cells}});
+            }
+            detail["tier_sample_statistics"] = {
+                {"enabled", true}, {"population", "emitted_molecular_bundles"},
+                {"total", context->emitted}, {"tiers", tiers}, {"pairwise", pairs}
+            };
+        }
         molecular_qc["modes"][context->name] =
             std::move(detail);
     }

@@ -1,0 +1,14 @@
+{
+  "input": {
+    "platform": "ultima",
+    "format": "cram",
+    "streams": {"R1": {"source": "alignment_sequence"}},
+    "alignment": {
+      "reference": null,
+      "require_unaligned": true,
+      "include_secondary": false,
+      "include_supplementary": false
+    },
+    "discovery": {"ultima": {"exclude_patterns": ["*_unmatched.cram", "*UNKN*", "*-TT-TT.cram"]}}
+  }
+}

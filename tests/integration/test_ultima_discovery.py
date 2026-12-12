@@ -86,6 +86,37 @@ class DiscoveryFixture:
 
         return path
 
+    def write_test_mode(self):
+        """Create an Ultima mode compatible with the synthetic registry.
+
+        Preserve the official mode architecture while isolating PCR
+        compatibility from production index sets. Regenerate on every
+        invocation because individual tests may add synthetic plates.
+        """
+        mode = json.loads(
+            (ROOT / "modes" / "sciMET_ultima_UG100.json").read_text()
+        )
+
+        compatible = sorted(
+            path.stem
+            for path in self.indexes.glob("pcr_ultima_test*.tsv")
+        )
+
+        assert compatible, "No synthetic PCR index sets available"
+
+        settings = mode["input"].setdefault("ultima", {})
+        settings["compatible_indexes"] = compatible
+
+        mode_dir = self.root / "modes"
+        mode_dir.mkdir(exist_ok=True)
+
+        mode["name"] = "synthetic_ultima_mode"
+
+        mode_path = mode_dir / "synthetic_ultima_mode.json"
+        mode_path.write_text(json.dumps(mode, indent=2))
+
+        return mode_path.stem
+
     def library(
         self,
         identifier="Z0001",
@@ -180,7 +211,7 @@ class DiscoveryFixture:
 
             "run": "synthetic_ultima_discovery",
 
-            "mode": "sciMET_ultima_UG100",
+            "mode": str(self.write_test_mode()),
 
             "paths": {
 
@@ -223,7 +254,8 @@ class DiscoveryFixture:
 
             env={
                 **os.environ,
-                "UNIDEX_ROOT": str(ROOT)
+                "UNIDEX_ROOT": str(ROOT),
+                "UNIDEX_MODE_PATH": str(self.root / "modes")
             }
         )
 

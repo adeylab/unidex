@@ -74,6 +74,9 @@ public:
             "enabled", false
         );
 
+        // Tier-specific labels are resolved independently of legacy rules.
+        // The resolver rejects mixing the two annotation styles.
+        if (!mode.tier_annotations.empty()) enabled_ = false;
         if (!enabled_) {
             return;
         }

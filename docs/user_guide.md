@@ -76,3 +76,7 @@ Never put credentials into workbooks, run JSON, logs or Git. Set `slack.enabled`
 | Ambiguous barcode warnings | Restrict to preparation-specific plates if known; inspect barcode-distance qualification. |
 | Filename collisions | Ensure template includes partition identity and read identity when required. |
 | Python traceback from workbook | Read the final ValueError/RuntimeError; ordinary validation errors can currently propagate as tracebacks. |
+
+## Pre-execution inspection and validation
+
+See the [Pre-execution Inspection and Validation guide](pre_execution.md) for configuration inspection, synthetic molecular testing, physical input preflight, limited execution and recommended validation workflows.

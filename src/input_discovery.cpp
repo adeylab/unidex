@@ -394,19 +394,6 @@ void discover_illumina(
         const auto& stream =
             matching_streams.front();
 
-        const auto identity =
-            identify_illumina_file(
-                path,
-                manifest.input_directory,
-                stream
-            );
-
-        auto& group = groups[identity.group];
-
-        group.id = identity.group;
-        group.lane = identity.lane;
-        group.chunk = identity.chunk;
-
         if (
             std::find(
                 manifest.required_streams.begin(),
@@ -422,6 +409,12 @@ void discover_illumina(
 
             continue;
         }
+
+        const auto identity = identify_illumina_file(path, manifest.input_directory, stream);
+        auto& group = groups[identity.group];
+        group.id = identity.group;
+        group.lane = identity.lane;
+        group.chunk = identity.chunk;
 
         for (const auto& file : group.files) {
 
