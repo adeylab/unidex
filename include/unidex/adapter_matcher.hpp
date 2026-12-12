@@ -116,6 +116,11 @@ private:
     std::vector<std::optional<BitEditPattern>>
         bit_patterns_;
 
+    // Indexed by adapter, then by reference overlap
+    // minus the configured minimum overlap.
+    std::vector<std::vector<BitEditPattern>>
+        partial_bit_patterns_;
+
 std::vector<std::string> sequences_;
 
     AdapterMatcherOptions options_;

@@ -90,6 +90,8 @@ AdapterMatcher::AdapterMatcher(
 
     bit_patterns_.reserve(size());
 
+    partial_bit_patterns_.resize(size());
+
     for (std::size_t i = 0; i < size(); ++i) {
 
         const auto& reference = sequence(i);
@@ -103,6 +105,32 @@ AdapterMatcher::AdapterMatcher(
                 std::in_place,
                 reference
             );
+
+            if (options_.allow_terminal_partial) {
+
+                auto& prefixes =
+                    partial_bit_patterns_[i];
+
+                prefixes.reserve(
+                    reference.size()
+                    - options_.minimum_overlap
+                );
+
+                const std::string_view view = reference;
+
+                for (
+                    std::size_t overlap =
+                        options_.minimum_overlap;
+
+                    overlap < reference.size();
+
+                    ++overlap
+                ) {
+                    prefixes.emplace_back(
+                        view.substr(0, overlap)
+                    );
+                }
+            }
 
         } else {
 

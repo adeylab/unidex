@@ -352,3 +352,189 @@ TEST_CASE(
         }
     }
 }
+
+
+#include <random>
+
+TEST_CASE(
+    "Terminal bit matching preserves all scalar alignments",
+    "[adapter][optimized][terminal][differential]"
+)
+{
+    using namespace unidex;
+
+    std::mt19937_64 rng(261212);
+
+    const std::string bases = "ACGT";
+
+    auto random_sequence = [&](std::size_t length) {
+
+        std::string result;
+
+        result.reserve(length);
+
+        for (std::size_t i = 0; i < length; ++i) {
+            result.push_back(bases[rng() % 4]);
+        }
+
+        return result;
+    };
+
+    auto mutate = [&](std::string& sequence) {
+
+        if (sequence.empty()) {
+            sequence.push_back(bases[rng() % 4]);
+            return;
+        }
+
+        const auto position =
+            rng() % sequence.size();
+
+        switch (rng() % 4) {
+
+            case 0:
+                sequence[position] =
+                    bases[rng() % 4];
+                break;
+
+            case 1:
+                sequence.insert(
+                    position,
+                    1,
+                    bases[rng() % 4]
+                );
+                break;
+
+            case 2:
+                sequence.erase(position, 1);
+                break;
+
+            default:
+                sequence[position] = 'N';
+                break;
+        }
+    };
+
+    for (
+        std::size_t trial = 0;
+        trial < 2000;
+        ++trial
+    ) {
+
+        const std::size_t length =
+            4 + rng() % 61;
+
+        const std::size_t overlap =
+            1 + rng() % length;
+
+        const std::size_t radius =
+            rng() % std::min(
+                overlap,
+                std::size_t{8}
+            );
+
+        auto reference =
+            random_sequence(length);
+
+        auto variant = reference;
+
+        const auto changed =
+            rng() % variant.size();
+
+        variant[changed] =
+            variant[changed] == 'A' ? 'C' : 'A';
+
+        AdapterMatcherOptions options;
+
+        options.metric =
+            BarcodeDistanceMetric::Edit;
+
+        options.maximum_distance = radius;
+
+        options.minimum_overlap = overlap;
+
+        options.allow_terminal_partial =
+            trial % 2 == 0;
+
+        AdapterMatcher matcher(
+            {reference, variant},
+            options
+        );
+
+        std::string observed;
+
+        switch (trial % 4) {
+
+            case 0:
+                observed = reference.substr(
+                    0,
+                    rng() % (length + 1)
+                );
+                break;
+
+            case 1:
+                observed = reference;
+                break;
+
+            case 2:
+                observed = variant.substr(
+                    0,
+                    rng() % (length + 1)
+                );
+                break;
+
+            default:
+                observed =
+                    random_sequence(rng() % 100);
+                break;
+        }
+
+        const auto edits =
+            rng() % (radius + 3);
+
+        for (
+            std::size_t i = 0;
+            i < edits;
+            ++i
+        ) {
+            mutate(observed);
+        }
+
+        observed =
+            random_sequence(rng() % 12)
+            + observed;
+
+        if (trial % 5 == 0) {
+
+            observed +=
+                random_sequence(rng() % 20);
+        }
+
+        for (
+            std::size_t begin = 0;
+            begin <= observed.size();
+            ++begin
+        ) {
+
+            CAPTURE(
+                trial,
+                reference,
+                observed,
+                begin,
+                radius,
+                overlap,
+                options.allow_terminal_partial
+            );
+
+            REQUIRE(
+                matcher.match_at(
+                    observed, begin
+                )
+                ==
+                matcher.match_at_scalar(
+                    observed, begin
+                )
+            );
+        }
+    }
+}

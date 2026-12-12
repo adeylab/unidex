@@ -49,13 +49,9 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
             return match_at_scalar(read, begin);
         }
 
-        if (
-            settings.allow_terminal_partial
-            && remaining <= length + radius
-        ) {
-
-            return match_at_scalar(read, begin);
-        }
+        // Terminal partial alignments for supported
+        // reference lengths are evaluated below using
+        // precompiled bit-vector prefix patterns.
     }
 
     std::vector<AdapterMatch> matches;
@@ -88,11 +84,6 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
                 length + radius
             );
 
-        if (maximum < minimum) {
-
-            continue;
-        }
-
         const auto& pattern = bit_patterns_.at(adapter_index).value();
 
         BitEditState state(pattern);
@@ -102,7 +93,7 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
 
         for (
             std::size_t observed = 1;
-            observed <= maximum;
+            maximum >= minimum && observed <= maximum;
             ++observed
         ) {
 
@@ -136,6 +127,80 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
                     false
                 }
             );
+        }
+        // Partial reference alignments consume the entire
+        // remaining observation, exactly as in the scalar
+        // implementation.
+
+        if (
+            settings.allow_terminal_partial
+            && remaining < length + radius
+        ) {
+
+            const auto minimum_overlap =
+                settings.minimum_overlap;
+
+            const auto first_overlap =
+                std::max(
+                    minimum_overlap,
+                    remaining > radius
+                        ? remaining - radius
+                        : std::size_t{0}
+                );
+
+            const auto last_overlap =
+                std::min(
+                    length - 1,
+                    remaining + radius
+                );
+
+            if (first_overlap <= last_overlap) {
+
+                const auto& prefixes =
+                    partial_bit_patterns_.at(
+                        adapter_index
+                    );
+
+                for (
+                    auto overlap = first_overlap;
+                    overlap <= last_overlap;
+                    ++overlap
+                ) {
+
+                    BitEditState partial_state(
+                        prefixes.at(
+                            overlap - minimum_overlap
+                        )
+                    );
+
+                    for (
+                        auto position = begin;
+                        position < read.size();
+                        ++position
+                    ) {
+                        partial_state.advance(
+                            read[position]
+                        );
+                    }
+
+                    const auto distance =
+                        partial_state.distance();
+
+                    if (distance <= radius) {
+
+                        matches.push_back(
+                            AdapterMatch{
+                                adapter_index,
+                                begin,
+                                read.size(),
+                                distance,
+                                overlap,
+                                true
+                            }
+                        );
+                    }
+                }
+            }
         }
     }
 
