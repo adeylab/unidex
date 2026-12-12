@@ -24,10 +24,115 @@ struct ParseState {
 };
 
 
-using StateMap = std::map<
-    std::size_t,
-    ParseState
->;
+// Parser states are keyed by observed read position.
+//
+// Keep endpoints sorted to preserve RC2 traversal and
+// deterministic representative-path selection.
+
+class StateMap {
+
+    using Entry = std::pair<std::size_t, ParseState>;
+
+    std::vector<Entry> entries_;
+
+public:
+
+    using iterator = std::vector<Entry>::iterator;
+    using const_iterator =
+        std::vector<Entry>::const_iterator;
+
+    StateMap()
+    {
+        entries_.reserve(16);
+    }
+
+    iterator lower_bound(std::size_t position)
+    {
+        return std::lower_bound(
+            entries_.begin(),
+            entries_.end(),
+            position,
+            [](const Entry& entry, std::size_t key) {
+                return entry.first < key;
+            }
+        );
+    }
+
+    iterator find(std::size_t position)
+    {
+        auto it = lower_bound(position);
+
+        if (
+            it != entries_.end()
+            && it->first == position
+        ) {
+            return it;
+        }
+
+        return entries_.end();
+    }
+
+    void emplace(
+        std::size_t position,
+        ParseState state
+    )
+    {
+        auto it = lower_bound(position);
+
+        if (
+            it != entries_.end()
+            && it->first == position
+        ) {
+            return;
+        }
+
+        entries_.emplace(
+            it,
+            position,
+            std::move(state)
+        );
+    }
+
+    iterator begin() noexcept
+    {
+        return entries_.begin();
+    }
+
+    iterator end() noexcept
+    {
+        return entries_.end();
+    }
+
+    const_iterator begin() const noexcept
+    {
+        return entries_.begin();
+    }
+
+    const_iterator end() const noexcept
+    {
+        return entries_.end();
+    }
+
+    bool empty() const noexcept
+    {
+        return entries_.empty();
+    }
+
+    std::size_t size() const noexcept
+    {
+        return entries_.size();
+    }
+
+    void clear() noexcept
+    {
+        entries_.clear();
+    }
+
+    void swap(StateMap& other) noexcept
+    {
+        entries_.swap(other.entries_);
+    }
+};
 
 
 ComponentEquivalence effective_equivalence(
@@ -265,10 +370,11 @@ ParsedComponent make_component(
 }
 
 
-std::vector<ParsedComponent> generate_candidates(
+void generate_candidates(
     const ReadComponent& component,
     std::string_view read,
-    std::size_t begin
+    std::size_t begin,
+    std::vector<ParsedComponent>& result
 )
 {
     UNIDEX_PROFILE_SCOPE(CandidateGeneration);
@@ -282,7 +388,7 @@ std::vector<ParsedComponent> generate_candidates(
     const auto available =
         read.size() - begin;
 
-    std::vector<ParsedComponent> result;
+    result.clear();
 
     switch (component.type) {
 
@@ -390,7 +496,6 @@ std::vector<ParsedComponent> generate_candidates(
             break;
     }
 
-    return result;
 }
 
 
@@ -585,6 +690,10 @@ ReadParseResult JointReadParser::parse_full(
     ReadParseResult result;
 
     StateMap states;
+    StateMap next;
+
+    std::vector<ParsedComponent> candidates;
+    candidates.reserve(32);
 
     states.emplace(start, ParseState{});
 
@@ -592,19 +701,19 @@ ReadParseResult JointReadParser::parse_full(
 
     for (const auto& definition : components_) {
 
-        StateMap next;
+        next.clear();
 
         for (
             const auto& [position, state]
             : states
         ) {
 
-            const auto candidates =
-                generate_candidates(
-                    definition,
-                    read,
-                    position
-                );
+            generate_candidates(
+                definition,
+                read,
+                position,
+                candidates
+            );
 
             for (const auto& component : candidates) {
 
@@ -686,9 +795,25 @@ ReadParseResult JointReadParser::parse_full(
                     continue;
                 }
 
-                ParseState candidate = state;
+                ParseState candidate;
 
                 candidate.distance = score;
+
+                candidate.barcode_ambiguous =
+                    state.barcode_ambiguous;
+
+                candidate.output_ambiguous =
+                    state.output_ambiguous;
+
+                candidate.components.reserve(
+                    state.components.size() + 1
+                );
+
+                candidate.components.insert(
+                    candidate.components.end(),
+                    state.components.begin(),
+                    state.components.end()
+                );
 
                 candidate.components.push_back(
                     component
