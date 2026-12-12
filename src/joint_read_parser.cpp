@@ -169,6 +169,79 @@ void merge_equal_states(
 }
 
 
+// Merge an equally scoring extension without materializing
+// the incoming prefix as a complete temporary path.
+//
+// The incoming path consists of prefix.components followed
+// by component. Preserve the same comparisons and ambiguity
+// propagation as merge_equal_states().
+
+void merge_equal_extension(
+    ParseState& retained,
+    const ParseState& prefix,
+    const ParsedComponent& component,
+    const std::vector<ReadComponent>& definitions,
+    std::string_view read
+)
+{
+    if (
+        retained.components.size()
+        != prefix.components.size() + 1
+    ) {
+        throw std::logic_error(
+            "Cannot merge different parser layers"
+        );
+    }
+
+    retained.barcode_ambiguous |=
+        prefix.barcode_ambiguous;
+
+    retained.output_ambiguous |=
+        prefix.output_ambiguous;
+
+    if (
+        component.barcode
+        && component.barcode->status
+            == BarcodeMatchStatus::Ambiguous
+    ) {
+        retained.barcode_ambiguous = true;
+    }
+
+    for (
+        std::size_t i = 0;
+        i < prefix.components.size();
+        ++i
+    ) {
+        const auto& a = retained.components[i];
+        const auto& b = prefix.components[i];
+
+        retained.barcode_ambiguous |=
+            different_barcode(a, b);
+
+        retained.output_ambiguous |=
+            different_output(
+                a, b, definitions.at(i), read
+            );
+    }
+
+    const auto i = prefix.components.size();
+
+    retained.barcode_ambiguous |=
+        different_barcode(
+            retained.components[i],
+            component
+        );
+
+    retained.output_ambiguous |=
+        different_output(
+            retained.components[i],
+            component,
+            definitions.at(i),
+            read
+        );
+}
+
+
 ParsedComponent make_component(
     const ReadComponent& definition,
     std::size_t begin,
@@ -582,6 +655,37 @@ ReadParseResult JointReadParser::parse_full(
                     continue;
                 }
 
+                // Equal-score states need ambiguity
+                // comparison only, not a new path.
+
+                if (
+                    existing != next.end()
+                    && score == existing->second.distance
+                ) {
+
+                    const bool had_ambiguity =
+                        existing->second.barcode_ambiguous
+                        || existing->second.output_ambiguous;
+
+                    merge_equal_extension(
+                        existing->second,
+                        state,
+                        component,
+                        components_,
+                        read
+                    );
+
+                    if (
+                        !had_ambiguity
+                        && !existing->second.barcode_ambiguous
+                        && !existing->second.output_ambiguous
+                    ) {
+                        ++result.equivalent_extensions;
+                    }
+
+                    continue;
+                }
+
                 ParseState candidate = state;
 
                 candidate.distance = score;
@@ -618,27 +722,6 @@ ReadParseResult JointReadParser::parse_full(
 
                     ++result.dominated_extensions;
 
-                } else {
-
-                    const bool had_ambiguity =
-                        existing->second.barcode_ambiguous
-                        || existing->second.output_ambiguous;
-
-                    merge_equal_states(
-                        existing->second,
-                        candidate,
-                        components_,
-                        read
-                    );
-
-                    if (
-                        !had_ambiguity
-                        && !existing->second.barcode_ambiguous
-                        && !existing->second.output_ambiguous
-                    ) {
-
-                        ++result.equivalent_extensions;
-                    }
                 }
             }
         }
