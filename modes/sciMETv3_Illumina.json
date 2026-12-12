@@ -66,19 +66,7 @@
       ]
     }
   },
-  "adapters": {
-    "mosaic_end": {
-      "_comment": "Tn5 mosaic end recognition sequence in sequencing orientation.",
-      "sequences": [
-        "AGATGTGTATAAGAGACAG"
-      ],
-      "matching": {
-        "distance_metric": "edit",
-        "max_distance": 2,
-        "minimum_overlap": 19
-      }
-    }
-  },
+  "adapters": {},
   "read_structure": {
     "R1": [
       {
@@ -103,15 +91,7 @@
       {
         "_comment": "Identify the inline Tn5 barcode jointly with the downstream mosaic end.",
         "type": "barcode",
-        "id": "index3",
-        "joint_group": "Tn5_structure"
-      },
-      {
-        "_comment": "Recognize and remove the Tn5 mosaic end, accounting for sequence errors.",
-        "type": "adapter",
-        "id": "mosaic_end",
-        "required": true,
-        "joint_group": "Tn5_structure"
+        "id": "index3"
       },
       {
         "_comment": "Retain the genomic insert following the recognized mosaic end.",
@@ -136,7 +116,7 @@
   "trimming": {
     "R2": {
       "_comment": "Remove the first genomic base following the mosaic end because it is typically low quality.",
-      "trim_5prime": 1
+      "trim_5prime": 20
     }
   },
   "read_names": {
