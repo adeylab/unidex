@@ -6,12 +6,30 @@
 #include <memory>
 #include <string>
 
+struct hts_tpool;
+
 namespace unidex {
+
+enum class FastqBackend {
+    Automatic,
+    Zlib,
+    Bgzf
+};
 
 struct FastqReaderOptions {
 
     // Modern Illumina FASTQ uses Phred+33.
     int quality_offset = 33;
+
+    // Keep the qualified backend as the default
+    // until parallel input integration is complete.
+    FastqBackend backend = FastqBackend::Zlib;
+
+    // Optional shared HTSlib codec resources.
+    std::shared_ptr<hts_tpool> codec_pool;
+
+    // Explicit bounded per-stream codec queue.
+    int codec_queue_size = 8;
 };
 
 

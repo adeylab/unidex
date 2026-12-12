@@ -1,6 +1,11 @@
 #include "unidex/fastq_reader.hpp"
 
 #include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/thread_pool.h>
+
+#include <fstream>
+#include <vector>
 
 #include <algorithm>
 #include <array>
@@ -16,6 +21,77 @@ namespace {
 constexpr std::size_t BUFFER_SIZE =
     1024 * 1024;
 
+// Detect the BGZF BC extra field without consuming
+// any bytes from the actual decoding stream.
+bool has_bgzf_header(
+    const std::filesystem::path& path
+)
+{
+    std::ifstream file(path, std::ios::binary);
+
+    if (!file) {
+        throw std::runtime_error(
+            "Cannot open FASTQ input: "
+            + path.string()
+        );
+    }
+
+    std::array<unsigned char, 12> header{};
+
+    if (!file.read(
+            reinterpret_cast<char*>(header.data()),
+            header.size()
+        )) {
+        return false;
+    }
+
+    if (
+        header[0] != 0x1f
+        || header[1] != 0x8b
+        || header[2] != 8
+        || !(header[3] & 4)
+    ) {
+        return false;
+    }
+
+    const std::size_t extra_length =
+        header[10]
+        | (std::size_t(header[11]) << 8);
+
+    std::vector<unsigned char> extra(extra_length);
+
+    if (!file.read(
+            reinterpret_cast<char*>(extra.data()),
+            extra.size()
+        )) {
+        return false;
+    }
+
+    std::size_t pos = 0;
+
+    while (pos + 4 <= extra.size()) {
+
+        const std::size_t len =
+            extra[pos + 2]
+            | (std::size_t(extra[pos + 3]) << 8);
+
+        if (pos + 4 + len > extra.size())
+            return false;
+
+        if (
+            extra[pos] == 'B'
+            && extra[pos + 1] == 'C'
+            && len == 2
+        ) {
+            return true;
+        }
+
+        pos += 4 + len;
+    }
+
+    return false;
+}
+
 }  // anonymous namespace
 
 
@@ -24,6 +100,10 @@ struct FastqReader::Impl {
     std::filesystem::path path;
 
     gzFile file = nullptr;
+
+    BGZF* bgzf = nullptr;
+
+    std::shared_ptr<hts_tpool> codec_pool;
 
     std::array<char, BUFFER_SIZE> buffer;
 
@@ -42,6 +122,10 @@ struct FastqReader::Impl {
 
     ~Impl()
     {
+        if (bgzf) {
+            bgzf_close(bgzf);
+        }
+
         if (file) {
             gzclose(file);
         }
@@ -69,33 +153,49 @@ struct FastqReader::Impl {
             return false;
         }
 
-        const int n = gzread(
-            file,
-            buffer.data(),
-            static_cast<unsigned int>(
+        std::ptrdiff_t n = 0;
+
+        if (bgzf) {
+
+            n = bgzf_read(
+                bgzf,
+                buffer.data(),
                 buffer.size()
-            )
-        );
-
-        int error_code = Z_OK;
-
-        const char* message =
-            gzerror(file, &error_code);
-
-        if (
-            n < 0
-            || (
-                error_code != Z_OK
-                && error_code != Z_STREAM_END
-            )
-        ) {
-
-            fail(
-                "FASTQ decompression/read error: "
-                + std::string(
-                    message ? message : "unknown"
-                  )
             );
+
+            if (n < 0) {
+                fail("BGZF decompression/read error");
+            }
+
+        } else {
+
+            n = gzread(
+                file,
+                buffer.data(),
+                static_cast<unsigned int>(
+                    buffer.size()
+                )
+            );
+
+            int error_code = Z_OK;
+
+            const char* message =
+                gzerror(file, &error_code);
+
+            if (
+                n < 0
+                || (
+                    error_code != Z_OK
+                    && error_code != Z_STREAM_END
+                )
+            ) {
+                fail(
+                    "FASTQ decompression/read error: "
+                    + std::string(
+                        message ? message : "unknown"
+                    )
+                );
+            }
         }
 
         if (n == 0) {
@@ -212,6 +312,62 @@ FastqReader::FastqReader(
 
     impl_->quality_offset =
         options.quality_offset;
+
+    bool use_bgzf = false;
+
+    if (options.backend != FastqBackend::Zlib) {
+
+        use_bgzf = has_bgzf_header(input);
+
+        if (
+            options.backend == FastqBackend::Bgzf
+            && !use_bgzf
+        ) {
+            throw std::runtime_error(
+                "BGZF backend requires BGZF input: "
+                + input.string()
+            );
+        }
+    }
+
+    if (use_bgzf) {
+
+        impl_->bgzf = bgzf_open(
+            input.c_str(), "r"
+        );
+
+        if (!impl_->bgzf) {
+            throw std::runtime_error(
+                "Cannot open BGZF FASTQ: "
+                + input.string()
+            );
+        }
+
+        impl_->codec_pool = options.codec_pool;
+
+        if (impl_->codec_pool) {
+
+            if (options.codec_queue_size < 1) {
+                throw std::runtime_error(
+                    "Invalid BGZF codec queue size"
+                );
+            }
+
+            if (
+                bgzf_thread_pool(
+                    impl_->bgzf,
+                    impl_->codec_pool.get(),
+                    options.codec_queue_size
+                ) != 0
+            ) {
+                throw std::runtime_error(
+                    "Cannot attach BGZF codec pool"
+                );
+            }
+        }
+
+        return;
+    }
 
     impl_->file =
         gzopen(input.c_str(), "rb");
