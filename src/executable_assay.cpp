@@ -327,23 +327,26 @@ ExecutableAssay::ExecutableAssay(
 }
 
 
-AssayResult ExecutableAssay::process(
-    const SequencingBundle& bundle
+template <typename RecordLookup>
+AssayResult ExecutableAssay::process_impl(
+    std::uint64_t ordinal,
+    const std::string& identity,
+    const RecordLookup& lookup
 ) const
 {
     UNIDEX_PROFILE_SCOPE(AssayTotal);
 
     AssayResult result;
 
-    result.ordinal = bundle.ordinal;
+    result.ordinal = ordinal;
 
-    result.identity = bundle.identity;
+    result.identity = identity;
 
     // 1. Check all required physical streams.
 
     for (const auto& stream : definition_.streams) {
 
-        if (!bundle.streams.contains(stream.name)) {
+        if (!lookup(stream.name)) {
 
             result.status =
                 AssayStatus::MissingStream;
@@ -366,7 +369,7 @@ AssayResult ExecutableAssay::process(
     ) {
 
         const auto& record =
-            bundle.streams.at(binding.stream);
+            *lookup(binding.stream);
 
         const auto& value =
             record.read_group;
@@ -426,7 +429,7 @@ AssayResult ExecutableAssay::process(
     for (const auto& stream : definition_.streams) {
 
         const auto& record =
-            bundle.streams.at(stream.name);
+            *lookup(stream.name);
 
         auto parsed =
             stream.parser->parse(
@@ -490,9 +493,7 @@ AssayResult ExecutableAssay::process(
             );
 
         const auto& record =
-            bundle.streams.at(
-                binding.stream
-            );
+            *lookup(binding.stream);
 
         if (
             !component.barcode
@@ -551,7 +552,7 @@ AssayResult ExecutableAssay::process(
     ) {
 
         const auto& record =
-            bundle.streams.at(output.stream);
+            *lookup(output.stream);
 
         const auto& parsed =
             result.stream_results.at(output.stream);
@@ -612,6 +613,50 @@ AssayResult ExecutableAssay::process(
         AssayStatus::Assigned;
 
     return result;
+}
+
+
+AssayResult ExecutableAssay::process(
+    const SequencingBundle& bundle
+) const
+{
+    const auto lookup = [&bundle](
+        const std::string& name
+    ) -> const SequencingRecord* {
+
+        const auto found = bundle.streams.find(name);
+
+        return found == bundle.streams.end()
+            ? nullptr
+            : &found->second;
+    };
+
+    return process_impl(
+        bundle.ordinal,
+        bundle.identity,
+        lookup
+    );
+}
+
+
+AssayResult ExecutableAssay::process(
+    const SequencingBundleView& bundle
+) const
+{
+    const auto lookup = [&bundle](
+        const std::string& name
+    ) -> const SequencingRecord* {
+
+        return bundle.find(name);
+    };
+
+    return process_impl(
+        bundle.global_ordinal().value_or(
+            bundle.group_ordinal()
+        ),
+        bundle.identity(),
+        lookup
+    );
 }
 
 

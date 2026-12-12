@@ -3,6 +3,7 @@
 #include "unidex/joint_read_parser.hpp"
 #include "unidex/read_trimmer.hpp"
 #include "unidex/sequencing_bundle.hpp"
+#include "unidex/sequencing_batch.hpp"
 
 #include <map>
 #include <memory>
@@ -161,10 +162,21 @@ public:
         const SequencingBundle& bundle
     ) const;
 
+    AssayResult process(
+        const SequencingBundleView& bundle
+    ) const;
+
     const CompiledAssayDefinition&
         definition() const noexcept;
 
 private:
+
+    template <typename RecordLookup>
+    AssayResult process_impl(
+        std::uint64_t ordinal,
+        const std::string& identity,
+        const RecordLookup& lookup
+    ) const;
 
     CompiledAssayDefinition definition_;
 };

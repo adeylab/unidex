@@ -1,4 +1,6 @@
 #include "unidex/qc_collector.hpp"
+#include <stdexcept>
+#include <tuple>
 
 namespace unidex {
 
@@ -690,5 +692,262 @@ Json ModeQc::summary() const
         }}
     };
 }
+
+
+namespace {
+
+// Merge maps containing additive integer counters.
+
+template <typename Map>
+void add_counts(Map& target, const Map& source)
+{
+    for (const auto& [key, value] : source)
+        target[key] += value;
+}
+
+
+// Merge maps containing QC accumulators.
+
+template <typename Map>
+void merge_qc_map(Map& target, const Map& source)
+{
+    for (const auto& [key, value] : source)
+        target[key].merge(value);
+}
+
+
+// Merge maps containing maps of integer counters.
+
+template <typename Map>
+void merge_nested_counts(
+    Map& target,
+    const Map& source
+)
+{
+    for (const auto& [key, counts] : source)
+        add_counts(target[key], counts);
+}
+
+} // anonymous namespace
+
+
+void SequenceQc::merge(const SequenceQc& other)
+{
+    records += other.records;
+    bases += other.bases;
+
+    records_missing_qualities +=
+        other.records_missing_qualities;
+
+    quality_bases += other.quality_bases;
+    quality_sum += other.quality_sum;
+
+    q20_bases += other.q20_bases;
+    q30_bases += other.q30_bases;
+
+    add_counts(lengths, other.lengths);
+
+    for (std::size_t i = 0; i < qualities.size(); ++i)
+        qualities[i] += other.qualities[i];
+}
+
+
+void BarcodeQc::merge(const BarcodeQc& other)
+{
+    recognized += other.recognized;
+
+    exact += other.exact;
+    corrected += other.corrected;
+    metadata += other.metadata;
+
+    add_counts(distances, other.distances);
+
+    add_counts(
+        representation,
+        other.representation
+    );
+}
+
+
+void ComponentQc::merge(const ComponentQc& other)
+{
+    recognized += other.recognized;
+
+    partial_matches += other.partial_matches;
+
+    add_counts(distances, other.distances);
+    add_counts(positions, other.positions);
+
+    add_counts(
+        observed_lengths,
+        other.observed_lengths
+    );
+
+    add_counts(
+        adapter_variants,
+        other.adapter_variants
+    );
+}
+
+
+void TrimOperationQc::merge(
+    const TrimOperationQc& other
+)
+{
+    events += other.events;
+    bases_removed += other.bases_removed;
+
+    add_counts(distances, other.distances);
+
+    add_counts(
+        removed_lengths,
+        other.removed_lengths
+    );
+}
+
+
+void TrimQc::merge(const TrimQc& other)
+{
+    attempted += other.attempted;
+
+    add_counts(outcomes, other.outcomes);
+
+    add_counts(
+        original_lengths,
+        other.original_lengths
+    );
+
+    add_counts(
+        retained_lengths,
+        other.retained_lengths
+    );
+
+    merge_qc_map(
+        operations,
+        other.operations
+    );
+}
+
+
+void RunInputQc::observe(
+    const SequencingBundleView& bundle
+)
+{
+    if (!enabled_)
+        return;
+
+    ++bundles_;
+
+    const auto& layout = bundle.layout();
+
+    for (StreamId id = 0; id < layout.size(); ++id) {
+
+        streams_[layout.name(id)].observe(
+            bundle.record(id),
+            lengths_,
+            qualities_
+        );
+    }
+}
+
+
+void RunInputQc::merge(const RunInputQc& other)
+{
+    if (
+        std::tie(enabled_, lengths_, qualities_)
+        != std::tie(
+            other.enabled_,
+            other.lengths_,
+            other.qualities_
+        )
+    ) {
+        throw std::invalid_argument(
+            "Cannot merge incompatible input QC settings"
+        );
+    }
+
+    bundles_ += other.bundles_;
+
+    merge_qc_map(streams_, other.streams_);
+}
+
+
+void ModeQc::merge(const ModeQc& other)
+{
+    const auto settings = [](const ModeQc& q) {
+
+        return std::tie(
+            q.enabled_,
+            q.barcode_counts_,
+            q.corrections_,
+            q.barcode_distances_,
+            q.adapter_matches_,
+            q.adapter_distances_,
+            q.adapter_positions_,
+            q.trim_statistics_,
+            q.failure_reasons_,
+            q.lengths_,
+            q.qualities_
+        );
+    };
+
+    if (settings(*this) != settings(other)) {
+
+        throw std::invalid_argument(
+            "Cannot merge incompatible mode QC settings"
+        );
+    }
+
+    evaluated_ += other.evaluated_;
+    matched_ += other.matched_;
+    emitted_ += other.emitted_;
+
+    exact_fast_path_streams_ +=
+        other.exact_fast_path_streams_;
+
+    add_counts(outcomes_, other.outcomes_);
+
+    merge_nested_counts(
+        stream_outcomes_,
+        other.stream_outcomes_
+    );
+
+    for (
+        const auto& [stream, components]
+        : other.failures_
+    ) {
+
+        merge_nested_counts(
+            failures_[stream],
+            components
+        );
+    }
+
+    merge_qc_map(
+        matched_barcodes_,
+        other.matched_barcodes_
+    );
+
+    merge_qc_map(
+        emitted_barcodes_,
+        other.emitted_barcodes_
+    );
+
+    for (
+        const auto& [stream, components]
+        : other.adapters_
+    ) {
+
+        merge_qc_map(
+            adapters_[stream],
+            components
+        );
+    }
+
+    merge_qc_map(trimming_, other.trimming_);
+
+    merge_qc_map(outputs_, other.outputs_);
+}
+
 
 } // namespace unidex

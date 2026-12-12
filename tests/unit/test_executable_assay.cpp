@@ -705,3 +705,693 @@ TEST_CASE(
         ExecutableAssay{definition}
     );
 }
+
+
+#include "unidex/sequencing_batch.hpp"
+#include "unidex/qc_collector.hpp"
+
+#include <algorithm>
+
+namespace {
+
+void require_record_equivalence(
+    const SequencingRecord& a,
+    const SequencingRecord& b
+)
+{
+    REQUIRE(a.ordinal == b.ordinal);
+    REQUIRE(a.name == b.name);
+    REQUIRE(a.header_comment == b.header_comment);
+    REQUIRE(a.sequence == b.sequence);
+    REQUIRE(a.qualities == b.qualities);
+    REQUIRE(a.read_group == b.read_group);
+    REQUIRE(a.alignment_flags == b.alignment_flags);
+}
+
+
+void require_assay_equivalence(
+    const AssayResult& a,
+    const AssayResult& b
+)
+{
+    REQUIRE(a.status == b.status);
+    REQUIRE(a.ordinal == b.ordinal);
+    REQUIRE(a.identity == b.identity);
+
+    REQUIRE(a.failed_stream == b.failed_stream);
+    REQUIRE(a.failed_component == b.failed_component);
+
+    REQUIRE(a.barcodes.size() == b.barcodes.size());
+
+    for (const auto& [role, x] : a.barcodes) {
+
+        const auto& y = b.barcodes.at(role);
+
+        REQUIRE(x.role == y.role);
+        REQUIRE(x.stream == y.stream);
+
+        REQUIRE(
+            x.observed_sequence
+            == y.observed_sequence
+        );
+
+        REQUIRE(
+            x.matching_sequence
+            == y.matching_sequence
+        );
+
+        REQUIRE(x.barcode_index == y.barcode_index);
+        REQUIRE(x.distance == y.distance);
+        REQUIRE(x.metadata == y.metadata);
+    }
+
+    REQUIRE(
+        a.stream_results.size()
+        == b.stream_results.size()
+    );
+
+    for (const auto& [stream, x] : a.stream_results) {
+
+        const auto& y = b.stream_results.at(stream);
+
+        REQUIRE(x.status == y.status);
+
+        REQUIRE(
+            x.total_distance == y.total_distance
+        );
+
+        REQUIRE(
+            x.used_exact_fast_path
+            == y.used_exact_fast_path
+        );
+
+        REQUIRE(
+            x.failed_component == y.failed_component
+        );
+
+        REQUIRE(
+            x.optimal_endpoint_count
+            == y.optimal_endpoint_count
+        );
+
+        REQUIRE(
+            x.candidate_extensions
+            == y.candidate_extensions
+        );
+
+        REQUIRE(
+            x.dominated_extensions
+            == y.dominated_extensions
+        );
+
+        REQUIRE(
+            x.equivalent_extensions
+            == y.equivalent_extensions
+        );
+
+        REQUIRE(
+            x.maximum_active_states
+            == y.maximum_active_states
+        );
+
+        REQUIRE(
+            x.components.size() == y.components.size()
+        );
+
+        for (
+            std::size_t i = 0;
+            i < x.components.size();
+            ++i
+        ) {
+
+            const auto& u = x.components[i];
+            const auto& v = y.components[i];
+
+            REQUIRE(u.id == v.id);
+            REQUIRE(u.type == v.type);
+
+            REQUIRE(u.begin == v.begin);
+            REQUIRE(u.end == v.end);
+
+            REQUIRE(u.distance == v.distance);
+
+            REQUIRE(
+                u.barcode.has_value()
+                == v.barcode.has_value()
+            );
+
+            if (u.barcode) {
+
+                REQUIRE(
+                    u.barcode->status
+                    == v.barcode->status
+                );
+
+                REQUIRE(
+                    u.barcode->barcode_index
+                    == v.barcode->barcode_index
+                );
+
+                REQUIRE(
+                    u.barcode->distance
+                    == v.barcode->distance
+                );
+            }
+
+            REQUIRE(
+                u.adapter.has_value()
+                == v.adapter.has_value()
+            );
+
+            if (u.adapter) {
+
+                REQUIRE(
+                    u.adapter->adapter_index
+                    == v.adapter->adapter_index
+                );
+
+                REQUIRE(
+                    u.adapter->partial
+                    == v.adapter->partial
+                );
+            }
+        }
+    }
+
+    REQUIRE(
+        a.trim_results.size()
+        == b.trim_results.size()
+    );
+
+    for (const auto& [name, x] : a.trim_results) {
+
+        const auto& y = b.trim_results.at(name);
+
+        REQUIRE(x.status == y.status);
+
+        REQUIRE(x.original == y.original);
+        REQUIRE(x.retained == y.retained);
+
+        REQUIRE(x.events.size() == y.events.size());
+
+        for (
+            std::size_t i = 0;
+            i < x.events.size();
+            ++i
+        ) {
+
+            const auto& u = x.events[i];
+            const auto& v = y.events[i];
+
+            REQUIRE(u.operation == v.operation);
+            REQUIRE(u.before == v.before);
+            REQUIRE(u.after == v.after);
+
+            REQUIRE(
+                u.matching_distance
+                == v.matching_distance
+            );
+        }
+    }
+
+    REQUIRE(
+        a.output_reads.size() == b.output_reads.size()
+    );
+
+    for (const auto& [name, record] : a.output_reads) {
+
+        require_record_equivalence(
+            record,
+            b.output_reads.at(name)
+        );
+    }
+}
+
+
+void compare_batch_assay(
+    const ExecutableAssay& assay,
+    const SequencingBundle& bundle
+)
+{
+    std::vector<std::string> names;
+
+    for (const auto& [name, record] : bundle.streams) {
+
+        (void)record;
+
+        names.push_back(name);
+    }
+
+    // Deliberately use an order different from the
+    // existing std::map iteration order.
+
+    std::reverse(names.begin(), names.end());
+
+    const auto layout =
+        std::make_shared<const BatchStreamLayout>(
+            std::move(names)
+        );
+
+    SequencingBatch batch(layout, 4);
+
+    SequencingBatchPosition position;
+
+    position.input_group_index = 2;
+    position.batch_ordinal = 3;
+    position.first_group_ordinal = 1;
+    position.first_global_ordinal = bundle.ordinal;
+
+    batch.reset(position);
+
+    batch.identity_slot(0) = bundle.identity;
+
+    for (
+        StreamId id = 0;
+        id < layout->size();
+        ++id
+    ) {
+
+        batch.slot(id, 0) =
+            bundle.streams.at(layout->name(id));
+    }
+
+    batch.seal(1);
+
+    const auto reference = assay.process(bundle);
+
+    const auto candidate = assay.process(batch.view(0));
+
+    require_assay_equivalence(
+        reference,
+        candidate
+    );
+
+    ModeQc qc_reference(nlohmann::json::object());
+
+    ModeQc qc_candidate(nlohmann::json::object());
+
+    qc_reference.observe_evaluation(reference);
+    qc_candidate.observe_evaluation(candidate);
+
+    if (reference.assigned()) {
+
+        qc_reference.observe_emission(reference);
+        qc_candidate.observe_emission(candidate);
+    }
+
+    REQUIRE(
+        qc_reference.summary()
+        == qc_candidate.summary()
+    );
+}
+
+} // namespace
+
+
+TEST_CASE(
+    "Ultima molecular processing is identical through batch views",
+    "[assay][batch][differential]"
+)
+{
+    ExecutableAssay assay(ultima_definition());
+
+    auto bundle = ultima_bundle();
+
+    bundle.ordinal = 1001;
+
+    SECTION("Successful assignment") {
+
+        REQUIRE(assay.process(bundle).assigned());
+    }
+
+    SECTION("Missing metadata") {
+
+        bundle.streams.at("R1").read_group.reset();
+    }
+
+    SECTION("Unrecognized metadata") {
+
+        bundle.streams.at("R1").read_group = "Z9999";
+    }
+
+    SECTION("Invalid molecular architecture") {
+
+        bundle.streams.at("R1") = record("AAAAAA");
+
+        bundle.streams.at("R1").read_group = "Z0018";
+    }
+
+    compare_batch_assay(assay, bundle);
+}
+
+
+TEST_CASE(
+    "Illumina molecular processing is identical through batch views",
+    "[assay][batch][differential]"
+)
+{
+    ExecutableAssay assay(illumina_definition());
+
+    auto bundle = illumina_bundle();
+
+    bundle.ordinal = 10001;
+
+    SECTION("Successful assignment") {
+
+        REQUIRE(assay.process(bundle).assigned());
+    }
+
+    SECTION("Missing physical stream") {
+
+        bundle.streams.erase("I2");
+    }
+
+    SECTION("Invalid index") {
+
+        bundle.streams.at("I2") =
+            record("CCCCCCCCCC");
+    }
+
+    SECTION("Missing required adapter") {
+
+        bundle.streams.at("R2") =
+            record(tn5 + genomic);
+    }
+
+    SECTION("Failed output trimming") {
+
+        bundle.streams.at("R2") =
+            record(tn5 + mosaic + "ACGT");
+    }
+
+    SECTION("Additional unused physical stream") {
+
+        bundle.streams["unused"] =
+            record("ACGT");
+    }
+
+    compare_batch_assay(assay, bundle);
+}
+
+
+TEST_CASE(
+    "Fixed post-barcode trimming is preserved by batch views",
+    "[assay][batch][differential]"
+)
+{
+    auto definition = illumina_definition();
+
+    for (auto& stream : definition.streams) {
+
+        if (stream.name == "R2") {
+
+            stream.parser = make_parser({
+                bc("tn5", tn5, {7, 8, 9}),
+                ins()
+            });
+        }
+    }
+
+    for (auto& output : definition.output_reads) {
+
+        if (output.name == "R2") {
+
+            ReadTrimOptions options;
+
+            options.minimum_length = 25;
+            options.trim_5prime = 20;
+
+            output.trimmer =
+                std::make_shared<ReadTrimmer>(
+                    options
+                );
+        }
+    }
+
+    ExecutableAssay assay(std::move(definition));
+
+    auto bundle = illumina_bundle();
+
+    bundle.streams.at("R2") =
+        record(
+            tn5
+            + std::string(20, 'A')
+            + genomic
+        );
+
+    const auto reference = assay.process(bundle);
+
+    REQUIRE(reference.assigned());
+
+    REQUIRE(
+        reference.output_reads.at("R2").sequence
+        == genomic
+    );
+
+    compare_batch_assay(assay, bundle);
+}
+
+
+TEST_CASE(
+    "Worker-local QC reduction reproduces sequential QC",
+    "[qc][batch][differential]"
+)
+{
+    ExecutableAssay ultima(ultima_definition());
+
+    ExecutableAssay illumina(illumina_definition());
+
+    nlohmann::json settings =
+        nlohmann::json::object();
+
+    SECTION("Complete QC") {
+    }
+
+    SECTION("Selected QC statistics disabled") {
+
+        settings["quality_statistics"] = false;
+        settings["barcode_counts"] = false;
+        settings["adapter_position_histograms"] = false;
+        settings["residual_adapter_statistics"] = false;
+    }
+
+    SECTION("All QC disabled") {
+
+        settings["enabled"] = false;
+    }
+
+    RunInputQc input_reference(settings);
+
+    ModeQc ultima_reference(settings);
+    ModeQc illumina_reference(settings);
+
+    constexpr std::size_t workers = 7;
+
+    std::vector<RunInputQc> input_local;
+
+    std::vector<ModeQc> ultima_local;
+    std::vector<ModeQc> illumina_local;
+
+    for (std::size_t w = 0; w < workers; ++w) {
+
+        input_local.emplace_back(settings);
+
+        ultima_local.emplace_back(settings);
+        illumina_local.emplace_back(settings);
+    }
+
+    for (std::size_t i = 0; i < 500; ++i) {
+
+        const bool use_ultima = i % 2 == 0;
+
+        auto bundle = use_ultima
+            ? ultima_bundle()
+            : illumina_bundle();
+
+        bundle.ordinal = i + 1;
+
+        if (use_ultima) {
+
+            if (i % 11 == 0) {
+
+                bundle.streams.at("R1")
+                    .read_group.reset();
+            }
+
+            if (i % 13 == 0) {
+
+                bundle.streams.at("R1")
+                    .qualities.reset();
+            }
+
+            if (i % 17 == 0) {
+
+                bundle.streams.at("R1") =
+                    record("AAAAAA");
+
+                bundle.streams.at("R1")
+                    .read_group = "Z0018";
+            }
+
+        } else {
+
+            if (i % 11 == 0) {
+
+                bundle.streams.at("I2") =
+                    record("CCCCCCCCCC");
+            }
+
+            if (i % 13 == 0) {
+
+                bundle.streams.at("R1")
+                    .qualities.reset();
+            }
+
+            if (i % 17 == 0) {
+
+                bundle.streams.at("R2") =
+                    record(tn5 + mosaic + "ACGT");
+            }
+        }
+
+        const auto result = use_ultima
+            ? ultima.process(bundle)
+            : illumina.process(bundle);
+
+        const auto worker = i % workers;
+
+        input_reference.observe(bundle);
+
+        // Populate a reusable-style batch and exercise
+        // direct input QC observation through its view.
+
+        std::vector<std::string> names;
+
+        for (const auto& [name, record] : bundle.streams) {
+
+            (void)record;
+
+            names.push_back(name);
+        }
+
+        auto layout =
+            std::make_shared<const BatchStreamLayout>(
+                std::move(names)
+            );
+
+        SequencingBatch batch(layout, 1);
+
+        SequencingBatchPosition position;
+
+        position.first_global_ordinal =
+            bundle.ordinal;
+
+        batch.reset(position);
+
+        batch.identity_slot(0) = bundle.identity;
+
+        for (
+            StreamId id = 0;
+            id < layout->size();
+            ++id
+        ) {
+
+            batch.slot(id, 0) =
+                bundle.streams.at(layout->name(id));
+        }
+
+        batch.seal(1);
+
+        input_local[worker].observe(batch.view(0));
+
+        auto& reference = use_ultima
+            ? ultima_reference
+            : illumina_reference;
+
+        auto& local = use_ultima
+            ? ultima_local[worker]
+            : illumina_local[worker];
+
+        reference.observe_evaluation(result);
+        local.observe_evaluation(result);
+
+        // Deliberately do not emit every assigned
+        // result: test separate evaluation/emission
+        // accounting.
+
+        if (result.assigned() && i % 5 != 0) {
+
+            reference.observe_emission(result);
+            local.observe_emission(result);
+        }
+    }
+
+    RunInputQc input_reduced(settings);
+
+    ModeQc ultima_reduced(settings);
+    ModeQc illumina_reduced(settings);
+
+    // Reverse the merge order relative to observation.
+
+    for (std::size_t w = workers; w > 0; --w) {
+
+        input_reduced.merge(input_local[w - 1]);
+
+        ultima_reduced.merge(ultima_local[w - 1]);
+
+        illumina_reduced.merge(illumina_local[w - 1]);
+    }
+
+    REQUIRE(
+        input_reference.summary()
+        == input_reduced.summary()
+    );
+
+    REQUIRE(
+        ultima_reference.summary()
+        == ultima_reduced.summary()
+    );
+
+    REQUIRE(
+        illumina_reference.summary()
+        == illumina_reduced.summary()
+    );
+}
+
+
+TEST_CASE(
+    "QC reduction rejects incompatible collection settings",
+    "[qc][batch]"
+)
+{
+    const auto enabled =
+        nlohmann::json::object();
+
+    const nlohmann::json disabled = {
+        {"enabled", false}
+    };
+
+    const nlohmann::json no_qualities = {
+        {"quality_statistics", false}
+    };
+
+    RunInputQc input(enabled);
+
+    const RunInputQc input_disabled(disabled);
+
+    const RunInputQc input_no_qualities(no_qualities);
+
+    REQUIRE_THROWS(input.merge(input_disabled));
+
+    REQUIRE_THROWS(input.merge(input_no_qualities));
+
+    ModeQc mode(enabled);
+
+    const ModeQc mode_disabled(disabled);
+
+    const ModeQc mode_no_qualities(no_qualities);
+
+    REQUIRE_THROWS(mode.merge(mode_disabled));
+
+    REQUIRE_THROWS(mode.merge(mode_no_qualities));
+}
