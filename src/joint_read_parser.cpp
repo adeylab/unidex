@@ -12,11 +12,36 @@ namespace unidex {
 
 namespace {
 
+// Internal molecular search representation.
+//
+// Component identity and type are implicit in the
+// architecture layer. Materialize the descriptive
+// public ParsedComponent only for the selected path.
+
+struct SearchComponent {
+
+    std::size_t begin = 0;
+
+    std::size_t end = 0;
+
+    std::size_t distance = 0;
+
+    std::optional<BarcodeMatch> barcode;
+
+    std::optional<AdapterMatch> adapter;
+
+    std::size_t length() const noexcept
+    {
+        return end - begin;
+    }
+};
+
+
 struct ParseState {
 
     std::size_t distance = 0;
 
-    std::vector<ParsedComponent> components;
+    std::vector<SearchComponent> components;
 
     bool barcode_ambiguous = false;
 
@@ -164,8 +189,8 @@ ComponentEquivalence effective_equivalence(
 
 
 bool different_barcode(
-    const ParsedComponent& a,
-    const ParsedComponent& b
+    const SearchComponent& a,
+    const SearchComponent& b
 )
 {
     if (
@@ -192,8 +217,8 @@ bool different_barcode(
 
 
 bool different_output(
-    const ParsedComponent& a,
-    const ParsedComponent& b,
+    const SearchComponent& a,
+    const SearchComponent& b,
     const ReadComponent& definition,
     std::string_view read
 )
@@ -284,7 +309,7 @@ void merge_equal_states(
 void merge_equal_extension(
     ParseState& retained,
     const ParseState& prefix,
-    const ParsedComponent& component,
+    const SearchComponent& component,
     const std::vector<ReadComponent>& definitions,
     std::string_view read
 )
@@ -347,18 +372,13 @@ void merge_equal_extension(
 }
 
 
-ParsedComponent make_component(
-    const ReadComponent& definition,
+SearchComponent make_component(
     std::size_t begin,
     std::size_t end,
     std::size_t distance = 0
 )
 {
-    ParsedComponent result;
-
-    result.id = definition.id;
-
-    result.type = definition.type;
+    SearchComponent result;
 
     result.begin = begin;
 
@@ -374,7 +394,7 @@ void generate_candidates(
     const ReadComponent& component,
     std::string_view read,
     std::size_t begin,
-    std::vector<ParsedComponent>& result
+    std::vector<SearchComponent>& result
 )
 {
     UNIDEX_PROFILE_SCOPE(CandidateGeneration);
@@ -417,7 +437,6 @@ void generate_candidates(
                 }
 
                 auto parsed = make_component(
-                    component,
                     begin,
                     begin + length,
                     *match.distance
@@ -443,7 +462,6 @@ void generate_candidates(
             ) {
 
                 auto parsed = make_component(
-                    component,
                     match.begin,
                     match.end,
                     match.distance
@@ -468,7 +486,6 @@ void generate_candidates(
 
                 result.push_back(
                     make_component(
-                        component,
                         begin,
                         begin + component.fixed_length
                     )
@@ -486,7 +503,6 @@ void generate_candidates(
 
                 result.push_back(
                     make_component(
-                        component,
                         begin,
                         read.size()
                     )
@@ -692,7 +708,7 @@ ReadParseResult JointReadParser::parse_full(
     StateMap states;
     StateMap next;
 
-    std::vector<ParsedComponent> candidates;
+    std::vector<SearchComponent> candidates;
     candidates.reserve(32);
 
     states.emplace(start, ParseState{});
@@ -939,8 +955,39 @@ ReadParseResult JointReadParser::parse_full(
     result.status =
         ReadParseStatus::Assigned;
 
-    result.components =
-        std::move(best->components);
+    result.components.reserve(
+        best->components.size()
+    );
+
+    for (
+        std::size_t i = 0;
+        i < best->components.size();
+        ++i
+    ) {
+        auto& source = best->components[i];
+
+        const auto& definition = components_.at(i);
+
+        ParsedComponent component;
+
+        component.id = definition.id;
+
+        component.type = definition.type;
+
+        component.begin = source.begin;
+
+        component.end = source.end;
+
+        component.distance = source.distance;
+
+        component.barcode = std::move(source.barcode);
+
+        component.adapter = std::move(source.adapter);
+
+        result.components.push_back(
+            std::move(component)
+        );
+    }
 
     return result;
 }
