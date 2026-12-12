@@ -41,7 +41,10 @@
         "max_distance": 1
       },
       "compatible_indexes": [
-        "i5_Nex_plate1"
+        "i5_Nex_plate1",
+        "i5_TruPCR_plate1",
+        "i5_TruPCR_plate2",
+        "i5_TruPCR_8plex"
       ]
     },
     "index3": {
