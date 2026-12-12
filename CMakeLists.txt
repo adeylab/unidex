@@ -63,6 +63,7 @@ add_library(
     src/input_inspection.cpp
     src/fastq_reader.cpp
     src/sequencing_bundle.cpp
+    src/sequencing_batch.cpp
     src/input_discovery.cpp
     src/ultima_discovery.cpp
     src/input_preflight.cpp
@@ -168,6 +169,7 @@ if(BUILD_TESTING)
         tests/unit/test_resolved_configuration.cpp
         tests/unit/test_alignment_reader.cpp
         tests/unit/test_fastq_reader.cpp
+        tests/unit/test_sequencing_batch.cpp
         tests/unit/test_output_writers.cpp
         tests/unit/test_barcode_representation.cpp
         tests/unit/test_output_assembler.cpp
