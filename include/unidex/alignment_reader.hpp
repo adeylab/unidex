@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+struct hts_tpool;
+
 namespace unidex {
 
 struct AlignmentReaderOptions {
@@ -16,6 +18,14 @@ struct AlignmentReaderOptions {
 
     // Total HTSlib reader threads, not a run-wide budget.
     int threads = 1;
+
+    // Optional externally managed decoding pool.
+    // A shared pool and an independent multithreaded
+    // allocation are mutually exclusive.
+
+    std::shared_ptr<hts_tpool> codec_pool;
+
+    int codec_queue_size = 8;
 };
 
 

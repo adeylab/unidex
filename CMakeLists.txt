@@ -65,6 +65,7 @@ add_library(
     src/sequencing_bundle.cpp
     src/sequencing_batch.cpp
     src/sequencing_batch_pool.cpp
+    src/physical_group_batch_reader.cpp
     src/input_discovery.cpp
     src/ultima_discovery.cpp
     src/input_preflight.cpp
@@ -172,6 +173,7 @@ if(BUILD_TESTING)
         tests/unit/test_fastq_reader.cpp
         tests/unit/test_sequencing_batch.cpp
         tests/unit/test_sequencing_batch_pool.cpp
+        tests/unit/test_physical_group_batch_reader.cpp
         tests/unit/test_output_writers.cpp
         tests/unit/test_barcode_representation.cpp
         tests/unit/test_output_assembler.cpp

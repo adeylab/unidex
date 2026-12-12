@@ -119,6 +119,12 @@ struct FastqReader::Impl {
 
     bool eof = false;
 
+    // Reused for the lifetime of this physical reader.
+    std::string header_workspace;
+    std::string sequence_workspace;
+    std::string separator_workspace;
+    std::string quality_workspace;
+
 
     ~Impl()
     {
@@ -430,10 +436,10 @@ bool FastqReader::next(
     SequencingRecord& output
 )
 {
-    std::string header;
-    std::string sequence;
-    std::string separator;
-    std::string qualities;
+    auto& header = impl_->header_workspace;
+    auto& sequence = impl_->sequence_workspace;
+    auto& separator = impl_->separator_workspace;
+    auto& qualities = impl_->quality_workspace;
 
     if (!impl_->getline(header)) {
         return false;
@@ -572,7 +578,7 @@ bool FastqReader::next(
         }
     }
 
-    output.sequence = std::move(sequence);
+    output.sequence.swap(sequence);
 
     if (!output.qualities) {
         output.qualities.emplace();

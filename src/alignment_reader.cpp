@@ -52,6 +52,8 @@ struct AlignmentReader::Impl {
 
     std::filesystem::path path;
 
+    std::shared_ptr<hts_tpool> codec_pool;
+
     std::unique_ptr<
         htsFile,
         FileDeleter
@@ -86,6 +88,25 @@ AlignmentReader::AlignmentReader(
         );
     }
 
+    if (options.codec_pool && options.threads != 1) {
+
+        throw std::invalid_argument(
+            "Shared alignment codec pool cannot be combined "
+            "with independent reader threads"
+        );
+    }
+
+    if (
+        options.codec_pool
+        && options.codec_queue_size < 1
+    ) {
+        throw std::invalid_argument(
+            "Invalid alignment codec queue size"
+        );
+    }
+
+    impl_->codec_pool = options.codec_pool;
+
     impl_->file.reset(
         sam_open(input.c_str(), "r")
     );
@@ -114,7 +135,25 @@ AlignmentReader::AlignmentReader(
         }
     }
 
-    if (options.threads > 1) {
+    if (impl_->codec_pool) {
+
+        htsThreadPool pool{
+            impl_->codec_pool.get(),
+            options.codec_queue_size
+        };
+
+        if (
+            hts_set_thread_pool(
+                impl_->file.get(),
+                &pool
+            ) != 0
+        ) {
+            throw std::runtime_error(
+                "Cannot attach shared alignment codec pool"
+            );
+        }
+
+    } else if (options.threads > 1) {
 
         if (
             hts_set_threads(
@@ -300,11 +339,15 @@ bool AlignmentReader::next(
     const auto* qualities =
         bam_get_qual(record);
 
-    output.qualities.reset();
+    if (length == 0) {
 
-    if (length > 0) {
+        output.qualities.reset();
+
+    } else {
 
         if (qualities[0] == 0xff) {
+
+            output.qualities.reset();
 
             for (
                 std::size_t i = 1;
@@ -338,7 +381,11 @@ bool AlignmentReader::next(
                 }
             }
 
-            output.qualities.emplace(
+            if (!output.qualities) {
+                output.qualities.emplace();
+            }
+
+            output.qualities->assign(
                 qualities,
                 qualities + length
             );
