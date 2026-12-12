@@ -1,0 +1,33 @@
+{
+    "_comment": "Example Ultima run. Select only the index plates used in the actual library preparation.",
+    "schema_version": 1,
+    "run": "451697-20261130_2136",
+    "mode": "sciMET_ultima_UG100",
+    "input": {
+        "directory": "Globus/CRO-1536/451697-20261130_2136"
+    },
+    "processing": {
+        "threads": 40
+    },
+    "barcodes": {
+        "LIG": {
+            "indexes": [
+                "i7_TruLig_plate1",
+                "i7_TruLig_plate2"
+            ]
+        },
+        "TN5": {
+            "indexes": [
+                "tn5_scale_plate1",
+                "tn5_scale_plate2",
+                "tn5_scale_plate3"
+            ]
+        }
+    },
+    "output": {
+        "format": "cram"
+    },
+    "slack": {
+        "enabled": true
+    }
+}

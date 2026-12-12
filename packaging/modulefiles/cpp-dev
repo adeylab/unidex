@@ -1,0 +1,19 @@
+#%Module1.0
+
+proc ModulesHelp { } {
+    puts stderr "UniDex C++ development version."
+    puts stderr "Not yet intended for production demultiplexing."
+}
+
+module-whatis "UniDex 2.0 C++ development implementation"
+
+conflict unidex
+
+set UDX_ROOT /home/groups/ravnica/src/unidex
+set UDX_ENV /home/groups/ravnica/env/unidex
+
+prepend-path PATH $UDX_ROOT/bin
+
+setenv UNIDEX_ROOT $UDX_ROOT
+setenv UNIDEX_ENV $UDX_ENV
+setenv UNIDEX_PYTHON $UDX_ENV/bin/python

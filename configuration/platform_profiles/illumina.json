@@ -1,0 +1,6 @@
+{
+  "input": {
+    "platform": "illumina",
+    "format": "fastq"
+  }
+}

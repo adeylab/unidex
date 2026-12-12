@@ -1,0 +1,41 @@
+name: unidex
+
+channels:
+  - conda-forge
+  - bioconda
+
+dependencies:
+
+  # Build infrastructure
+  - cmake
+  - ninja
+  - make
+  - pkg-config
+
+  # Sequencing I/O
+  - htslib
+  - samtools
+  - libdeflate
+  - zlib
+  - liblzma-devel
+
+  # C++ libraries
+  - nlohmann_json
+  - cli11
+  - catch2>=3
+
+  # Runtime libraries
+  - libgcc-ng
+  - libstdcxx-ng
+
+  # Reporting and dashboard generation
+  - python=3.12
+  - numpy
+  - pandas
+  - matplotlib-base
+  - pillow
+  - jsonschema
+
+  # Development and testing utilities
+  - pytest
+
