@@ -174,6 +174,161 @@ public:
     {
         entries_.swap(other.entries_);
     }
+
+    std::size_t capacity() const noexcept
+    {
+        return entries_.capacity();
+    }
+
+    void release_storage() noexcept
+    {
+        std::vector<Entry>().swap(entries_);
+    }
+};
+
+
+// Reusable, worker-local storage for the full parser.
+//
+// Capacity limits below govern retained memory only.
+// They do not restrict the size of a valid search.
+
+struct ParserWorkspace {
+
+    StateMap states;
+
+    StateMap next;
+
+    PathArena arena;
+
+    std::vector<SearchComponent> candidates;
+
+    bool in_use = false;
+
+    void prepare()
+    {
+        states.clear();
+        next.clear();
+
+        arena.clear();
+        candidates.clear();
+
+        if (arena.capacity() < 64) {
+            arena.reserve(64);
+        }
+
+        if (candidates.capacity() < 32) {
+            candidates.reserve(32);
+        }
+    }
+
+    void finish() noexcept
+    {
+        states.clear();
+        next.clear();
+
+        arena.clear();
+        candidates.clear();
+
+        // Avoid permanently retaining unusually large
+        // allocations after pathological architectures.
+        //
+        // These are memory retention thresholds, not
+        // candidate, read-length, or complexity limits.
+
+        constexpr std::size_t state_capacity_limit =
+            4096;
+
+        constexpr std::size_t candidate_capacity_limit =
+            4096;
+
+        constexpr std::size_t arena_capacity_limit =
+            16384;
+
+        if (states.capacity() > state_capacity_limit) {
+            states.release_storage();
+        }
+
+        if (next.capacity() > state_capacity_limit) {
+            next.release_storage();
+        }
+
+        if (
+            candidates.capacity()
+            > candidate_capacity_limit
+        ) {
+            std::vector<SearchComponent>().swap(
+                candidates
+            );
+        }
+
+        if (arena.capacity() > arena_capacity_limit) {
+            PathArena().swap(arena);
+        }
+
+        in_use = false;
+    }
+};
+
+
+thread_local ParserWorkspace thread_parser_workspace;
+
+
+// Acquire thread-local storage when available.
+// Nested invocations use an isolated temporary workspace.
+//
+// RAII ensures that early returns and exceptions do not
+// leave stale parser state or an acquired workspace.
+
+class WorkspaceLease {
+
+    std::optional<ParserWorkspace> fallback_;
+
+    ParserWorkspace* workspace_ = nullptr;
+
+public:
+
+    WorkspaceLease()
+    {
+        if (thread_parser_workspace.in_use) {
+
+            fallback_.emplace();
+
+            workspace_ = &*fallback_;
+
+        } else {
+
+            workspace_ = &thread_parser_workspace;
+        }
+
+        workspace_->in_use = true;
+
+        try {
+
+            workspace_->prepare();
+
+        } catch (...) {
+
+            workspace_->finish();
+
+            throw;
+        }
+    }
+
+    ~WorkspaceLease() noexcept
+    {
+        workspace_->finish();
+    }
+
+    WorkspaceLease(const WorkspaceLease&) = delete;
+
+    WorkspaceLease& operator=(
+        const WorkspaceLease&
+    ) = delete;
+
+    ParserWorkspace& get() noexcept
+    {
+        return *workspace_;
+    }
 };
 
 
@@ -760,14 +915,14 @@ ReadParseResult JointReadParser::parse_full(
 
     ReadParseResult result;
 
-    StateMap states;
-    StateMap next;
+    WorkspaceLease workspace_lease;
 
-    PathArena arena;
-    arena.reserve(64);
+    auto& workspace = workspace_lease.get();
 
-    std::vector<SearchComponent> candidates;
-    candidates.reserve(32);
+    auto& states = workspace.states;
+    auto& next = workspace.next;
+    auto& arena = workspace.arena;
+    auto& candidates = workspace.candidates;
 
     states.emplace(start, ParseState{});
 
