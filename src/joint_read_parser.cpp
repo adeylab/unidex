@@ -37,11 +37,28 @@ struct SearchComponent {
 };
 
 
+constexpr std::size_t no_path =
+    std::numeric_limits<std::size_t>::max();
+
+
+struct PathNode {
+
+    SearchComponent component;
+
+    std::size_t predecessor = no_path;
+};
+
+
+using PathArena = std::vector<PathNode>;
+
+
 struct ParseState {
 
     std::size_t distance = 0;
 
-    std::vector<SearchComponent> components;
+    std::size_t path = no_path;
+
+    std::size_t depth = 0;
 
     bool barcode_ambiguous = false;
 
@@ -256,17 +273,76 @@ bool different_output(
 // opportunities. Preserve any meaningful ambiguity
 // while retaining one representative path.
 
-void merge_equal_states(
+// Compare two existing representative paths.
+//
+// Traverse from the terminal component toward the root.
+// Component equivalence tests are independent and their
+// results are accumulated using boolean OR.
+
+void compare_paths(
     ParseState& retained,
-    const ParseState& incoming,
+    std::size_t retained_path,
+    std::size_t incoming_path,
+    std::size_t depth,
+    const PathArena& arena,
     const std::vector<ReadComponent>& definitions,
     std::string_view read
 )
 {
+    while (depth > 0) {
+
+        if (
+            retained_path == no_path
+            || incoming_path == no_path
+        ) {
+            throw std::logic_error(
+                "Incomplete parser predecessor path"
+            );
+        }
+
+        --depth;
+
+        const auto& a = arena[retained_path];
+        const auto& b = arena[incoming_path];
+
+        retained.barcode_ambiguous |=
+            different_barcode(
+                a.component,
+                b.component
+            );
+
+        retained.output_ambiguous |=
+            different_output(
+                a.component,
+                b.component,
+                definitions.at(depth),
+                read
+            );
+
+        retained_path = a.predecessor;
+        incoming_path = b.predecessor;
+    }
+
     if (
-        retained.components.size()
-        != incoming.components.size()
+        retained_path != no_path
+        || incoming_path != no_path
     ) {
+        throw std::logic_error(
+            "Parser predecessor depth mismatch"
+        );
+    }
+}
+
+
+void merge_equal_states(
+    ParseState& retained,
+    const ParseState& incoming,
+    const PathArena& arena,
+    const std::vector<ReadComponent>& definitions,
+    std::string_view read
+)
+{
+    if (retained.depth != incoming.depth) {
         throw std::logic_error(
             "Cannot merge different parser layers"
         );
@@ -278,45 +354,30 @@ void merge_equal_states(
     retained.output_ambiguous |=
         incoming.output_ambiguous;
 
-    for (
-        std::size_t i = 0;
-        i < retained.components.size();
-        ++i
-    ) {
-
-        const auto& a = retained.components[i];
-
-        const auto& b = incoming.components[i];
-
-        retained.barcode_ambiguous |=
-            different_barcode(a, b);
-
-        retained.output_ambiguous |=
-            different_output(
-                a, b, definitions.at(i), read
-            );
-    }
+    compare_paths(
+        retained,
+        retained.path,
+        incoming.path,
+        retained.depth,
+        arena,
+        definitions,
+        read
+    );
 }
 
-
-// Merge an equally scoring extension without materializing
-// the incoming prefix as a complete temporary path.
-//
-// The incoming path consists of prefix.components followed
-// by component. Preserve the same comparisons and ambiguity
-// propagation as merge_equal_states().
 
 void merge_equal_extension(
     ParseState& retained,
     const ParseState& prefix,
     const SearchComponent& component,
+    const PathArena& arena,
     const std::vector<ReadComponent>& definitions,
     std::string_view read
 )
 {
     if (
-        retained.components.size()
-        != prefix.components.size() + 1
+        retained.depth != prefix.depth + 1
+        || retained.path == no_path
     ) {
         throw std::logic_error(
             "Cannot merge different parser layers"
@@ -337,38 +398,32 @@ void merge_equal_extension(
         retained.barcode_ambiguous = true;
     }
 
-    for (
-        std::size_t i = 0;
-        i < prefix.components.size();
-        ++i
-    ) {
-        const auto& a = retained.components[i];
-        const auto& b = prefix.components[i];
-
-        retained.barcode_ambiguous |=
-            different_barcode(a, b);
-
-        retained.output_ambiguous |=
-            different_output(
-                a, b, definitions.at(i), read
-            );
-    }
-
-    const auto i = prefix.components.size();
+    const auto& terminal =
+        arena[retained.path];
 
     retained.barcode_ambiguous |=
         different_barcode(
-            retained.components[i],
+            terminal.component,
             component
         );
 
     retained.output_ambiguous |=
         different_output(
-            retained.components[i],
+            terminal.component,
             component,
-            definitions.at(i),
+            definitions.at(prefix.depth),
             read
         );
+
+    compare_paths(
+        retained,
+        terminal.predecessor,
+        prefix.path,
+        prefix.depth,
+        arena,
+        definitions,
+        read
+    );
 }
 
 
@@ -708,6 +763,9 @@ ReadParseResult JointReadParser::parse_full(
     StateMap states;
     StateMap next;
 
+    PathArena arena;
+    arena.reserve(64);
+
     std::vector<SearchComponent> candidates;
     candidates.reserve(32);
 
@@ -796,6 +854,7 @@ ReadParseResult JointReadParser::parse_full(
                         existing->second,
                         state,
                         component,
+                        arena,
                         components_,
                         read
                     );
@@ -811,28 +870,19 @@ ReadParseResult JointReadParser::parse_full(
                     continue;
                 }
 
-                ParseState candidate;
+                ParseState candidate = state;
 
                 candidate.distance = score;
 
-                candidate.barcode_ambiguous =
-                    state.barcode_ambiguous;
+                candidate.path = arena.size();
 
-                candidate.output_ambiguous =
-                    state.output_ambiguous;
+                candidate.depth = state.depth + 1;
 
-                candidate.components.reserve(
-                    state.components.size() + 1
-                );
-
-                candidate.components.insert(
-                    candidate.components.end(),
-                    state.components.begin(),
-                    state.components.end()
-                );
-
-                candidate.components.push_back(
-                    component
+                arena.push_back(
+                    PathNode{
+                        component,
+                        state.path
+                    }
                 );
 
                 if (
@@ -916,6 +966,7 @@ ReadParseResult JointReadParser::parse_full(
             merge_equal_states(
                 *best,
                 state,
+                arena,
                 components_,
                 read
             );
@@ -955,20 +1006,36 @@ ReadParseResult JointReadParser::parse_full(
     result.status =
         ReadParseStatus::Assigned;
 
-    result.components.reserve(
-        best->components.size()
-    );
+    if (best->depth != components_.size()) {
+        throw std::logic_error(
+            "Selected parser architecture depth mismatch"
+        );
+    }
+
+    result.components.resize(best->depth);
+
+    auto node_index = best->path;
 
     for (
-        std::size_t i = 0;
-        i < best->components.size();
-        ++i
+        std::size_t i = best->depth;
+        i > 0;
+        --i
     ) {
-        auto& source = best->components[i];
+        if (node_index == no_path) {
+            throw std::logic_error(
+                "Incomplete selected parser architecture"
+            );
+        }
 
-        const auto& definition = components_.at(i);
+        const auto& node = arena[node_index];
 
-        ParsedComponent component;
+        const auto& source = node.component;
+
+        const auto& definition =
+            components_.at(i - 1);
+
+        auto& component =
+            result.components[i - 1];
 
         component.id = definition.id;
 
@@ -980,12 +1047,16 @@ ReadParseResult JointReadParser::parse_full(
 
         component.distance = source.distance;
 
-        component.barcode = std::move(source.barcode);
+        component.barcode = source.barcode;
 
-        component.adapter = std::move(source.adapter);
+        component.adapter = source.adapter;
 
-        result.components.push_back(
-            std::move(component)
+        node_index = node.predecessor;
+    }
+
+    if (node_index != no_path) {
+        throw std::logic_error(
+            "Selected parser architecture exceeds depth"
         );
     }
 
