@@ -187,6 +187,24 @@ AlignmentWriter::AlignmentWriter(
         );
     }
 
+    if (options.codec_pool && options.threads != 1) {
+
+        throw std::invalid_argument(
+            "Shared alignment writer codec pool cannot "
+            "be combined with independent threads"
+        );
+    }
+
+    if (
+        options.codec_pool
+        && options.codec_queue_size < 1
+    ) {
+
+        throw std::invalid_argument(
+            "Invalid alignment writer codec queue size"
+        );
+    }
+
     for (
         const auto& [id, sample]
         : options.read_groups
@@ -317,7 +335,26 @@ AlignmentWriter::AlignmentWriter(
         }
     }
 
-    if (options.threads > 1) {
+    if (options.codec_pool) {
+
+        htsThreadPool pool{
+            options.codec_pool.get(),
+            options.codec_queue_size
+        };
+
+        if (
+            hts_set_thread_pool(
+                impl_->file,
+                &pool
+            ) != 0
+        ) {
+
+            throw std::runtime_error(
+                "Cannot attach shared alignment writer codec pool"
+            );
+        }
+
+    } else if (options.threads > 1) {
 
         if (
             hts_set_threads(

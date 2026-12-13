@@ -82,6 +82,8 @@ add_library(
     src/output_compiler.cpp
     src/output_validation.cpp
     src/fastq_writer.cpp
+    src/fastq_format.cpp
+    src/fastq_fragment.cpp
     src/alignment_writer.cpp
     src/unified_output_writer.cpp
     src/nucleotide_encoding.cpp
@@ -175,6 +177,8 @@ if(BUILD_TESTING)
         tests/unit/test_sequencing_batch_pool.cpp
         tests/unit/test_physical_group_batch_reader.cpp
         tests/unit/test_output_writers.cpp
+        tests/unit/test_fastq_fragment.cpp
+        tests/unit/test_shared_alignment_writer.cpp
         tests/unit/test_barcode_representation.cpp
         tests/unit/test_output_assembler.cpp
         tests/unit/test_output_counter_reservation.cpp

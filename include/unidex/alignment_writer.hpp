@@ -7,6 +7,8 @@
 #include <memory>
 #include <string>
 
+struct hts_tpool;
+
 namespace unidex {
 
 enum class AlignmentOutputFormat {
@@ -25,6 +27,15 @@ struct AlignmentWriterOptions {
     int compression_level = 2;
 
     int threads = 1;
+
+    // Optional externally managed codec pool.
+    //
+    // Mutually exclusive with independent
+    // multithreaded writer allocation.
+
+    std::shared_ptr<hts_tpool> codec_pool;
+
+    int codec_queue_size = 8;
 
     // RG identifier -> sample name.
 

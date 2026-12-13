@@ -1,4 +1,5 @@
 #include "unidex/fastq_writer.hpp"
+#include "unidex/fastq_format.hpp"
 
 #include <zlib.h>
 
@@ -208,48 +209,13 @@ void FastqWriter::write(
         );
     }
 
-    validate_output_record(record);
-
-    if (
-        !record.qualities
-        && !impl_->options.missing_quality_fill
-    ) {
-
-        throw std::runtime_error(
-            "FASTQ output requires base qualities"
-        );
-    }
+    append_fastq_record(
+        impl_->buffer,
+        record,
+        impl_->options.missing_quality_fill
+    );
 
     auto& buffer = impl_->buffer;
-
-    buffer += '@';
-
-    buffer += record.name;
-
-    buffer += '\n';
-
-    buffer += record.sequence;
-
-    buffer += "\n+\n";
-
-    if (record.qualities) {
-
-        for (const auto q : *record.qualities) {
-
-            buffer += static_cast<char>(q + 33);
-        }
-
-    } else {
-
-        buffer.append(
-            record.sequence.size(),
-            static_cast<char>(
-                *impl_->options.missing_quality_fill + 33
-            )
-        );
-    }
-
-    buffer += '\n';
 
     if (buffer.size() >= 1024 * 1024) {
 
