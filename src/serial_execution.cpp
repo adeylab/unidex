@@ -1,6 +1,7 @@
 #include "unidex/serial_execution.hpp"
 #include "unidex/barcode_assessment.hpp"
 #include "unidex/ordered_pipeline.hpp"
+#include "unidex/relaxed_batch_pipeline.hpp"
 #include "unidex/qc_collector.hpp"
 #include "unidex/notifications.hpp"
 #include "unidex/read_architecture.hpp"
@@ -384,16 +385,8 @@ void check_mode_execution_scope(
         }
     }
 
-    if (
-        !processing.value(
-            "preserve_read_order", true
-        )
-    ) {
-
-        throw std::runtime_error(
-            "Serial execution requires preserve_read_order"
-        );
-    }
+    // Both ordered and relaxed execution are supported.
+    // The configured ordering policy selects the pathway.
 
 }
 
@@ -937,6 +930,11 @@ Json execute_serial(
     const auto& writer_options =
         contexts.front()->writer_options;
 
+    const bool relaxed_order =
+        !processing.value(
+            "preserve_read_order", true
+        );
+
     PartitionManagerOptions partition_options;
 
     partition_options.output_directory =
@@ -1203,7 +1201,7 @@ Json execute_serial(
     auto retire_completed_groups =
         [&](std::size_t completed_before)
     {
-        if (!retire_by_pcr) {
+        if (!retire_by_pcr || relaxed_order) {
             return;
         }
 
@@ -1563,10 +1561,131 @@ Json execute_serial(
         );
     };
 
+
+    std::unique_ptr<
+        RelaxedBatchPipeline<Batch>
+    > relaxed_pipeline;
+
+    if (relaxed_order) {
+
+        RelaxedBatchPipelineOptions options;
+
+        options.workers =
+            total_threads > 1
+            ? total_threads - 1
+            : std::size_t{0};
+
+        // Initial conservative allocation.
+        // Automatic resource planning follows.
+
+        options.active_groups =
+            std::max<std::size_t>(
+                1,
+                std::min<std::size_t>(
+                    manifest.groups.size(),
+                    std::max<std::size_t>(
+                        1,
+                        total_threads / 4
+                    )
+                )
+            );
+
+        options.batch_capacity =
+            std::min<std::size_t>(
+                batch_size,
+                4096
+            );
+
+        options.max_records = limit;
+
+        options.max_records_per_group =
+            max_records_per_group;
+
+        options.reader_options = reader_options;
+
+        options.reader_options.fastq.backend =
+            FastqBackend::Automatic;
+
+        auto relaxed_processor =
+            [&](const SequencingBatch& source) -> Batch
+        {
+            Batch result;
+
+            result.reserve(source.size());
+
+            const auto group_index =
+                source.position().input_group_index;
+
+            for (
+                std::size_t i = 0;
+                i < source.size();
+                ++i
+            ) {
+
+                const auto view =
+                    source.view(i);
+
+                EvaluatedBundle item;
+
+                item.input.input_group_index =
+                    group_index;
+
+                item.input.input_group_id =
+                    manifest.groups.at(
+                        group_index
+                    ).id;
+
+                item.input.group_ordinal =
+                    view.group_ordinal();
+
+                // Relaxed ordering does not assign
+                // a manifest-traversal global ordinal.
+
+                item.input.global_ordinal =
+                    view.global_ordinal().value_or(0);
+
+                // Temporary compatibility boundary:
+                // the existing consumer still requires
+                // an owning physical input bundle.
+
+                item.input.bundle =
+                    view.materialize();
+
+                if (eligible_for_assay(item.input)) {
+
+                    item.results.reserve(
+                        contexts.size()
+                    );
+
+                    for (const auto& context : contexts) {
+
+                        item.results.push_back(
+                            context->assay.process(view)
+                        );
+                    }
+                }
+
+                result.push_back(
+                    std::move(item)
+                );
+            }
+
+            return result;
+        };
+
+        relaxed_pipeline =
+            std::make_unique<
+                RelaxedBatchPipeline<Batch>
+            >(
+                manifest,
+                options,
+                relaxed_processor
+            );
+    }
+
     std::unique_ptr<OrderedPipeline<Batch>> pipeline;
 
-    if (total_threads > 1) {
-
+    if (!relaxed_order && total_threads > 1) {
         peak_assay_threads = worker_divisor;
 
         pipeline =
@@ -1582,10 +1701,17 @@ Json execute_serial(
     {
         batch.clear();
 
-        batch_cursor = 0;
+        batch_cursor = 0;        if (relaxed_pipeline) {
 
-        if (pipeline) {
+            if (!relaxed_pipeline->next(batch)) {
 
+                reader_eof =
+                    relaxed_pipeline->traversed_all_groups();
+
+                return false;
+            }
+
+        } else if (pipeline) {
             if (!pipeline->next(batch)) {
 
                 return false;
@@ -1865,10 +1991,7 @@ Json execute_serial(
         auto results =
             std::move(evaluated.results);
 
-        std::vector<std::size_t> matching;
-
-        if (total_threads == 1) {
-
+        std::vector<std::size_t> matching;        if (total_threads == 1 && !relaxed_order) {
             results.reserve(contexts.size());
 
             for (const auto& context : contexts) {
@@ -2170,9 +2293,35 @@ Json execute_serial(
             );
     }
 
-    retire_completed_groups(
-        reader.completed_groups()
-    );
+    if (relaxed_pipeline) {
+
+        const auto stats =
+            relaxed_pipeline->statistics();
+
+        reading_seconds =
+            stats.reading_seconds;
+
+        assay_seconds =
+            stats.processing_seconds;
+
+        peak_pending_batches =
+            stats.peak_outstanding_batches;
+
+        peak_assay_threads =
+            std::max<std::size_t>(
+                1,
+                stats.peak_active_tasks
+            );
+
+        reached_eof =
+            relaxed_pipeline->traversed_all_groups();
+
+    } else {
+
+        retire_completed_groups(
+            reader.completed_groups()
+        );
+    }
 
     // Distinguish complete physical inputs from
     // inputs intentionally truncated for development.
@@ -2186,7 +2335,9 @@ Json execute_serial(
         auto& stats = group_statistics.at(i);
 
         auto completion =
-            reader.group_completion().at(i);
+            relaxed_pipeline
+            ? relaxed_pipeline->group_completion().at(i)
+            : reader.group_completion().at(i);
 
         if (completion == "reading") {
 
@@ -2341,9 +2492,13 @@ Json execute_serial(
         {"mode", mode.name},
 
         {"execution_engine",
-            total_threads == 1
-            ? "serial"
-            : "parallel_async"},
+            relaxed_order
+            ? "relaxed_batch_pipeline"
+            : (
+                total_threads == 1
+                ? "serial"
+                : "parallel_async"
+            )},
 
         {"publication_backend",
             partitions.publication_backend_name()},
@@ -2353,9 +2508,13 @@ Json execute_serial(
         {"parallel_execution", {
 
             {"strategy",
-                total_threads == 1
-                ? "serial"
-                : "ordered_pipeline"},
+                relaxed_order
+                ? "relaxed_batch_pipeline"
+                : (
+                    total_threads == 1
+                    ? "serial"
+                    : "ordered_pipeline"
+                )},
 
             {"configured_batch_size",
                 batch_size},
@@ -2384,7 +2543,7 @@ Json execute_serial(
                 total_threads > 1
                 ? assay_workers : std::size_t{0}},
 
-            {"preserve_read_order", true}
+            {"preserve_read_order", !relaxed_order}
         }},
 
         {"max_reads", limit},
@@ -2396,7 +2555,13 @@ Json execute_serial(
             limit > 0 || max_records_per_group > 0},
 
         {"reached_input_eof",
-            reached_eof && reader.capped_groups() == 0},
+            reached_eof
+            && (
+                relaxed_pipeline
+                ? relaxed_pipeline->capped_groups() == 0
+                : reader.capped_groups() == 0
+            )
+            && (!limit || physical < limit)},
 
         {"traversed_all_input_groups", reached_eof},
 
