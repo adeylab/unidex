@@ -1428,6 +1428,8 @@ Json execute_serial(
 
     std::size_t relaxed_fastq_pending_limit = 0;
 
+    double relaxed_alignment_submit_seconds = 0;
+
     double relaxed_finalization_worker_seconds = 0;
 
     double relaxed_output_reduction_seconds = 0;
@@ -1794,6 +1796,8 @@ Json execute_serial(
         std::size_t mode_index = 0;
 
         std::vector<OutputBundle> bundles;
+
+        FastqBatchEstimate fastq_estimate;
     };
 
     struct FinalizedSlice {
@@ -2554,6 +2558,31 @@ Json execute_serial(
                 }
             }
 
+            // Estimate entire FASTQ destination batches
+            // before transferring them to the coordinator.
+
+            for (
+                auto& [identity, batch]
+                : finished.destinations
+            ) {
+
+                (void)identity;
+
+                if (
+                    batch.destination.format
+                    == OutputFormat::Fastq
+                ) {
+
+                    batch.fastq_estimate =
+                        ParallelFastqEmitter<
+                            RelaxedBatchPipeline<ProcessedSlice>
+                        >::estimate_batch(
+                            batch.bundles,
+                            batch.destination.layout
+                        );
+                }
+            }
+
             finished.worker_seconds =
                 elapsed(start);
 
@@ -2792,28 +2821,37 @@ Json execute_serial(
                         batch.mode_index
                     )->writer_options;
 
-                for (auto& bundle : batch.bundles) {
+                if (
+                    batch.destination.format
+                    == OutputFormat::Fastq
+                ) {
 
-                    if (
-                        batch.destination.format
-                        == OutputFormat::Fastq
-                    ) {
+                    fastq_emitter.append_batch(
+                        batch.destination,
+                        options,
+                        std::move(batch.bundles),
+                        batch.fastq_estimate
+                    );
 
-                        fastq_emitter.append(
-                            batch.destination,
-                            options,
-                            std::move(bundle)
-                        );
+                } else {
 
-                    } else {
+                    const auto alignment_start =
+                        Clock::now();
+
+                    for (const auto& bundle : batch.bundles) {
 
                         partitions.write(
                             batch.destination,
                             bundle
                         );
                     }
+
+                    relaxed_alignment_submit_seconds +=
+                        elapsed(alignment_start);
                 }
             }
+
+            fastq_emitter.drain_ready();
 
             writing_seconds +=
                 elapsed(write_start);
@@ -3779,11 +3817,12 @@ Json execute_serial(
     }
 
     const auto close_start = Clock::now();
-
     partitions.finalize();
 
-    writing_seconds +=
+    const double partition_finalize_seconds =
         elapsed(close_start);
+
+    writing_seconds += partition_finalize_seconds;
 
     const double processing_seconds =
         elapsed(processing_start);
@@ -4037,6 +4076,8 @@ Json execute_serial(
             {"assembly_seconds", assembly_seconds},
 
             {"writing_seconds", writing_seconds},
+            {"partition_finalize_seconds",
+                partition_finalize_seconds},
 
             {"processing_seconds", processing_seconds},
 
@@ -4339,6 +4380,22 @@ Json execute_serial(
             {"bundles_accepted",
                 fastq.bundles_accepted},
 
+            {"destination_batches_accepted",
+                fastq.destination_batches_accepted},
+
+            {"maximum_destination_batch_bundles",
+                fastq.maximum_destination_batch_bundles},
+
+            {"mean_destination_batch_bundles",
+                fastq.destination_batches_accepted
+                ? (
+                    static_cast<double>(
+                        fastq.bundles_accepted
+                    )
+                    / fastq.destination_batches_accepted
+                )
+                : 0.0},
+
             {"bundles_written",
                 fastq.bundles_written},
 
@@ -4375,6 +4432,10 @@ Json execute_serial(
             {"peak_estimated_bytes",
                 fastq.peak_estimated_bytes}
         };
+
+        report["timing"]
+            ["alignment_submit_seconds"] =
+                relaxed_alignment_submit_seconds;
 
         report["timing"]
             ["fastq_encoding_worker_seconds"] =

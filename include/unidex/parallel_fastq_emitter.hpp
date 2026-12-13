@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -19,9 +20,24 @@
 
 namespace unidex {
 
+
+struct FastqBatchEstimate {
+
+    std::size_t bundles = 0;
+
+    std::size_t memory_bytes = 0;
+
+    std::size_t text_bytes = 0;
+};
+
+
 struct ParallelFastqEmitterStatistics {
 
     std::uint64_t bundles_accepted = 0;
+
+    std::uint64_t destination_batches_accepted = 0;
+
+    std::size_t maximum_destination_batch_bundles = 0;
 
     std::uint64_t bundles_written = 0;
 
@@ -107,10 +123,73 @@ public:
     ) = delete;
 
 
-    void append(
+
+    // Worker-safe: reads only the supplied task-owned
+    // output records. No emitter state is accessed.
+
+    static FastqBatchEstimate estimate_batch(
+        const std::vector<OutputBundle>& bundles,
+        OutputLayout layout
+    )
+    {
+        FastqBatchEstimate estimate;
+
+        estimate.bundles = bundles.size();
+
+        const bool paired =
+            layout == OutputLayout::PairedEnd;
+
+        for (const auto& bundle : bundles) {
+
+            if (
+                bundle.second.has_value()
+                != paired
+            ) {
+
+                throw std::invalid_argument(
+                    "FASTQ output mate mismatch"
+                );
+            }
+
+            const auto memory =
+                estimated_bundle_memory(bundle);
+
+            const auto text =
+                estimated_fastq_bytes(bundle);
+
+            if (
+                memory >
+                    std::numeric_limits<std::size_t>::max()
+                    - estimate.memory_bytes
+                || text >
+                    std::numeric_limits<std::size_t>::max()
+                    - estimate.text_bytes
+            ) {
+
+                throw std::overflow_error(
+                    "FASTQ batch memory estimate overflow"
+                );
+            }
+
+            estimate.memory_bytes += memory;
+
+            estimate.text_bytes += text;
+        }
+
+        return estimate;
+    }
+
+
+    // Coordinator only.
+    //
+    // Admit an entire finalized destination batch.
+    // The estimate was calculated by its worker.
+
+    void append_batch(
         const PartitionDestination& destination,
         const UnifiedOutputOptions& options,
-        OutputBundle bundle
+        std::vector<OutputBundle>&& bundles,
+        const FastqBatchEstimate& estimate
     )
     {
         if (finished_) {
@@ -132,29 +211,20 @@ public:
         }
 
         if (
-            bundle.second.has_value()
-            != (
-                options.layout
-                    == OutputLayout::PairedEnd
-            )
+            bundles.empty()
+            || bundles.size() != estimate.bundles
+            || !estimate.memory_bytes
+            || !estimate.text_bytes
         ) {
 
-            throw std::invalid_argument(
-                "FASTQ output mate mismatch"
+            throw std::logic_error(
+                "Invalid FASTQ destination batch estimate"
             );
         }
 
-        const auto bytes =
-            estimated_bundle_memory(bundle);
+        // One capacity check per destination batch.
 
-        const auto text_bytes =
-            estimated_fastq_bytes(bundle);
-
-        // Reserve capacity for at least one record.
-        // An oversized individual bundle is allowed
-        // but is flushed immediately.
-
-        make_room(bytes);
+        make_room(estimate.memory_bytes);
 
         auto [it, inserted] =
             buffers_.try_emplace(
@@ -177,17 +247,43 @@ public:
             );
         }
 
-        buffer.bundles.push_back(
-            std::move(bundle)
-        );
+        // Transfer the entire vector when possible.
+        // Otherwise move its records into existing storage.
 
-        buffer.estimated_bytes += bytes;
+        if (buffer.bundles.empty()) {
 
-        buffer.text_bytes += text_bytes;
+            buffer.bundles = std::move(bundles);
 
-        buffered_bytes_ += bytes;
+        } else {
 
-        ++statistics_.bundles_accepted;
+            buffer.bundles.insert(
+                buffer.bundles.end(),
+                std::make_move_iterator(bundles.begin()),
+                std::make_move_iterator(bundles.end())
+            );
+
+            bundles.clear();
+        }
+
+        buffer.estimated_bytes +=
+            estimate.memory_bytes;
+
+        buffer.text_bytes +=
+            estimate.text_bytes;
+
+        buffered_bytes_ +=
+            estimate.memory_bytes;
+
+        statistics_.bundles_accepted +=
+            estimate.bundles;
+
+        ++statistics_.destination_batches_accepted;
+
+        statistics_.maximum_destination_batch_bundles =
+            std::max(
+                statistics_.maximum_destination_batch_bundles,
+                estimate.bundles
+            );
 
         statistics_.peak_buffered_destinations =
             std::max(
@@ -197,6 +293,9 @@ public:
 
         update_peak_memory();
 
+        // The target remains soft: a complete destination
+        // batch is never split merely to hit an exact size.
+
         if (
             buffer.text_bytes >= target_bytes_
             || buffer.estimated_bytes >= memory_budget_
@@ -204,7 +303,14 @@ public:
 
             flush(it, FlushReason::Target);
         }
+    }
 
+
+    // Poll completed fragments once per finalized slice,
+    // rather than once per molecular record.
+
+    void drain_ready()
+    {
         while (collect(false)) {
         }
     }
