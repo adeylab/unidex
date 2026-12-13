@@ -2,6 +2,7 @@
 #include "unidex/barcode_assessment.hpp"
 #include "unidex/ordered_pipeline.hpp"
 #include "unidex/relaxed_batch_pipeline.hpp"
+#include <htslib/thread_pool.h>
 #include "unidex/parallel_fastq_emitter.hpp"
 #include "unidex/qc_collector.hpp"
 #include "unidex/notifications.hpp"
@@ -1035,6 +1036,90 @@ Json execute_serial(
         );
     }
 
+    // Shared codec allocation is derived from the
+    // authoritative configured total thread budget.
+
+    const bool shared_cram_input =
+        manifest.format == "cram";
+
+    const bool shared_cram_output =
+        std::any_of(
+            contexts.begin(),
+            contexts.end(),
+            [](const auto& context) {
+
+                return context->writer_options.format
+                    == OutputFormat::Cram;
+            }
+        );
+
+    const bool use_shared_cram_codecs =
+        !processing.value(
+            "preserve_read_order", true
+        )
+        && total_threads >= 4
+        && (
+            shared_cram_input
+            || shared_cram_output
+        );
+
+    const std::size_t codec_workers =
+        use_shared_cram_codecs
+        ? std::min<std::size_t>(
+            8,
+            total_threads / 4
+        )
+        : 0;
+
+    // A generous but bounded per-handle codec queue.
+    // This is not a separate thread allocation.
+    constexpr int shared_codec_queue_size = 16;
+
+    std::shared_ptr<hts_tpool> shared_codec_pool;
+
+    if (codec_workers) {
+
+        auto* pool = hts_tpool_init(
+            static_cast<int>(codec_workers)
+        );
+
+        if (!pool) {
+
+            throw std::runtime_error(
+                "Cannot allocate shared CRAM codec pool"
+            );
+        }
+
+        shared_codec_pool =
+            std::shared_ptr<hts_tpool>(
+                pool,
+                hts_tpool_destroy
+            );
+
+        // Set writer options before registering them
+        // with the transactional partition manager.
+
+        for (auto& context : contexts) {
+
+            if (
+                context->writer_options.format
+                == OutputFormat::Cram
+            ) {
+
+                auto& options =
+                    context->writer_options.alignment;
+
+                options.threads = 1;
+
+                options.codec_pool =
+                    shared_codec_pool;
+
+                options.codec_queue_size =
+                    shared_codec_queue_size;
+            }
+        }
+    }
+
     PartitionManager partitions(
         partition_options
     );
@@ -1155,6 +1240,15 @@ Json execute_serial(
     BundleReaderOptions reader_options;
 
     reader_options.alignment.threads = 1;
+
+    if (shared_cram_input && shared_codec_pool) {
+
+        reader_options.alignment.codec_pool =
+            shared_codec_pool;
+
+        reader_options.alignment.codec_queue_size =
+            shared_codec_queue_size;
+    }
 
     ManifestReader reader(
         manifest,
@@ -1746,9 +1840,7 @@ Json execute_serial(
         RelaxedBatchPipelineOptions options;
 
         options.workers =
-            total_threads > 1
-            ? total_threads - 1
-            : std::size_t{0};
+            total_threads - 1 - codec_workers;
 
         // Initial conservative allocation.
         // Automatic resource planning follows.
@@ -4095,6 +4187,41 @@ Json execute_serial(
             options.workers;
 
         parallel["coordinator_threads"] = 1;
+
+        parallel["codec_workers"] =
+            codec_workers;
+
+        parallel["allocated_execution_threads"] =
+            options.workers
+            + codec_workers
+            + 1;
+
+        parallel["codec_queue_size_per_handle"] =
+            codec_workers
+            ? shared_codec_queue_size
+            : 0;
+
+        parallel["shared_cram_input_codecs"] =
+            shared_cram_input
+            && static_cast<bool>(shared_codec_pool);
+
+        parallel["shared_cram_output_codecs"] =
+            shared_cram_output
+            && static_cast<bool>(shared_codec_pool);
+
+        parallel["codec_allocation_policy"] =
+            "provisional_cram_quarter_budget_cap8";
+
+        if (
+            options.workers
+                + codec_workers + 1
+            != total_threads
+        ) {
+
+            throw std::logic_error(
+                "Execution thread budget mismatch"
+            );
+        }
 
         parallel["physical_batch_capacity"] =
             options.batch_capacity;
