@@ -1325,6 +1325,20 @@ Json execute_serial(
 
     double validation_seconds = 0;
 
+    double relaxed_finalization_worker_seconds = 0;
+
+    double relaxed_output_reduction_seconds = 0;
+
+    std::uint64_t relaxed_output_tasks = 0;
+
+    std::uint64_t relaxed_counter_reservations = 0;
+
+    std::uint64_t relaxed_reserved_counters = 0;
+
+    std::size_t relaxed_peak_pending_output_tasks = 0;
+
+    std::size_t relaxed_output_pending_limit = 0;
+
     auto increment =
         [](Json& document, const std::string& key)
     {
@@ -1593,6 +1607,19 @@ Json execute_serial(
         PreparedOutput prepared;
     };
 
+
+    struct SliceCounterRange {
+
+        std::uint64_t next = 0;
+
+        std::uint64_t remaining = 0;
+    };
+
+    using SliceCounterRanges = std::map<
+        OutputCounterManager::Key,
+        SliceCounterRange
+    >;
+
     struct ProcessedSlice {
 
         std::size_t group_index = 0;
@@ -1619,7 +1646,65 @@ Json execute_serial(
         std::vector<std::vector<std::uint64_t>>
             overlap;
 
+        SliceCounterRanges counter_ranges;
+
         std::vector<SliceOutput> outputs;
+    };
+
+
+    struct LocalOutputStatistics {
+
+        std::uint64_t bundles = 0;
+
+        std::uint64_t records = 0;
+
+        std::uint64_t bases = 0;
+
+        std::map<
+            BarcodeCombinationKey,
+            std::uint64_t
+        > cell_counts;
+
+        std::map<
+            std::string,
+            std::uint64_t
+        > sample_counts;
+
+        std::map<
+            std::string,
+            std::map<std::string, std::uint64_t>
+        > tier_counts;
+
+        std::map<
+            ModeContext::LabelPair,
+            std::map<
+                ModeContext::LabelPair,
+                std::uint64_t
+            >
+        > tier_pair_counts;
+    };
+
+    struct RoutedOutputBatch {
+
+        PartitionDestination destination;
+
+        std::size_t mode_index = 0;
+
+        std::vector<OutputBundle> bundles;
+    };
+
+    struct FinalizedSlice {
+
+        std::size_t group_index = 0;
+
+        std::vector<LocalOutputStatistics> modes;
+
+        std::map<
+            PartitionIdentity,
+            RoutedOutputBatch
+        > destinations;
+
+        double worker_seconds = 0;
     };
 
     // Immutable empty QC templates.
@@ -1692,6 +1777,11 @@ Json execute_serial(
                         )
                 )
             );
+
+        if (limit) {
+
+            options.active_groups = 1;
+        }
 
         options.max_records = limit;
 
@@ -2043,6 +2133,10 @@ Json execute_serial(
 
                     ++local.emitted;
 
+                    ++slice.counter_ranges[
+                        prepared.counter_key
+                    ].remaining;
+
                     slice.outputs.push_back(
                         SliceOutput{
                             mode_index,
@@ -2172,9 +2266,506 @@ Json execute_serial(
 
     if (relaxed_pipeline) {
 
+
+        // Finalization depends only on immutable mode
+        // configuration and privately owned task data.
+        //
+        // In particular, do not access live QC,
+        // counter managers or global count maps.
+
+        auto finalize_slice =
+            [&contexts](
+                std::size_t group_index,
+                std::vector<SliceOutput> outputs,
+                SliceCounterRanges ranges
+            ) -> FinalizedSlice
+        {
+            const auto start = Clock::now();
+
+            FinalizedSlice finished;
+
+            finished.group_index = group_index;
+
+            finished.modes.resize(
+                contexts.size()
+            );
+
+            for (auto& output : outputs) {
+
+                const auto& context =
+                    *contexts.at(output.mode_index);
+
+                auto& local =
+                    finished.modes.at(
+                        output.mode_index
+                    );
+
+                auto& range = ranges.at(
+                    output.prepared.counter_key
+                );
+
+                if (!range.remaining || !range.next) {
+
+                    throw std::logic_error(
+                        "Output counter range exhausted"
+                    );
+                }
+
+                const auto counter = range.next;
+
+                --range.remaining;
+
+                // Avoid overflowing the final legal
+                // uint64 counter value.
+
+                if (range.remaining) {
+
+                    ++range.next;
+                }
+
+                auto assembled =
+                    context.assembler.finalize(
+                        std::move(output.prepared),
+                        counter
+                    );
+
+                auto destination =
+                    context.router.route(assembled);
+
+                ++local.bundles;
+
+                local.records +=
+                    assembled.bundle.second
+                    ? std::uint64_t{2}
+                    : std::uint64_t{1};
+
+                local.bases +=
+                    assembled.bundle.first.sequence.size()
+                    + (
+                        assembled.bundle.second
+                        ? assembled.bundle.second
+                            ->sequence.size()
+                        : 0
+                    );
+
+                ++local.cell_counts[
+                    assembled.barcode_identity
+                ];
+
+                if (context.sample_counts_enabled) {
+
+                    ++local.sample_counts[
+                        assembled.sample
+                    ];
+                }
+
+                if (context.tier_counts_enabled) {
+
+                    for (
+                        auto first =
+                            assembled.tier_samples.begin();
+                        first !=
+                            assembled.tier_samples.end();
+                        ++first
+                    ) {
+
+                        ++local.tier_counts[
+                            first->first
+                        ][
+                            first->second
+                        ];
+
+                        for (
+                            auto second = std::next(first);
+                            second !=
+                                assembled.tier_samples.end();
+                            ++second
+                        ) {
+
+                            ++local.tier_pair_counts[{
+                                first->first,
+                                second->first
+                            }][{
+                                first->second,
+                                second->second
+                            }];
+                        }
+                    }
+                }
+
+                auto [it, inserted] =
+                    finished.destinations.try_emplace(
+                        destination.identity
+                    );
+
+                auto& batch = it->second;
+
+                if (inserted) {
+
+                    batch.destination =
+                        std::move(destination);
+
+                    batch.mode_index =
+                        output.mode_index;
+
+                } else {
+
+                    const auto& existing =
+                        batch.destination;
+
+                    if (
+                        batch.mode_index
+                            != output.mode_index
+                        || existing.mode
+                            != destination.mode
+                        || existing.format
+                            != destination.format
+                        || existing.layout
+                            != destination.layout
+                        || existing.files
+                            != destination.files
+                    ) {
+
+                        throw std::runtime_error(
+                            "Inconsistent destination "
+                            "identity during output finalization"
+                        );
+                    }
+                }
+
+                batch.bundles.push_back(
+                    std::move(assembled.bundle)
+                );
+            }
+
+            // Every reserved counter must have been
+            // consumed exactly once.
+
+            for (const auto& [key, range] : ranges) {
+
+                (void)key;
+
+                if (range.remaining) {
+
+                    throw std::logic_error(
+                        "Unused reserved output counters"
+                    );
+                }
+            }
+
+            finished.worker_seconds =
+                elapsed(start);
+
+            return finished;
+        };
+
+
+        // Only the coordinator accesses global counts
+        // and the transactional partition manager.
+
+        auto consume_finalized =
+            [&](FinalizedSlice finished)
+        {
+            relaxed_finalization_worker_seconds +=
+                finished.worker_seconds;
+
+            const auto reduction_start =
+                Clock::now();
+
+            std::uint64_t slice_bundles = 0;
+
+            std::uint64_t slice_records = 0;
+
+            std::uint64_t slice_bases = 0;
+
+            for (
+                std::size_t i = 0;
+                i < contexts.size();
+                ++i
+            ) {
+
+                auto& context = *contexts[i];
+
+                const auto& local =
+                    finished.modes.at(i);
+
+                for (
+                    const auto& [identity, count]
+                    : local.cell_counts
+                ) {
+
+                    context.cell_counts[identity]
+                        += count;
+
+                    if (multimode) {
+
+                        auto scoped = identity;
+
+                        scoped.insert(
+                            scoped.begin(),
+                            context.name
+                        );
+
+                        cell_counts[scoped] += count;
+
+                    } else {
+
+                        cell_counts[identity] += count;
+                    }
+                }
+
+                for (
+                    const auto& [sample, count]
+                    : local.sample_counts
+                ) {
+
+                    context.sample_counts[sample]
+                        += count;
+                }
+
+                for (
+                    const auto& [role, counts]
+                    : local.tier_counts
+                ) {
+
+                    auto& target =
+                        context.tier_counts.at(role);
+
+                    for (
+                        const auto& [sample, count]
+                        : counts
+                    ) {
+
+                        target.at(sample) += count;
+                    }
+                }
+
+                for (
+                    const auto& [roles, counts]
+                    : local.tier_pair_counts
+                ) {
+
+                    auto& target =
+                        context.tier_pair_counts.at(
+                            roles
+                        );
+
+                    for (
+                        const auto& [samples, count]
+                        : counts
+                    ) {
+
+                        target[samples] += count;
+                    }
+                }
+
+                // context.emitted was already counted
+                // during molecular QC reduction.
+                // Do not count it twice.
+
+                context.written_records +=
+                    local.records;
+
+                context.retained_bases +=
+                    local.bases;
+
+                slice_bundles += local.bundles;
+
+                slice_records += local.records;
+
+                slice_bases += local.bases;
+            }
+
+            const auto identifier =
+                ultima
+                ? expected_rg(
+                    manifest.groups.at(
+                        finished.group_index
+                    )
+                )
+                : std::string{};
+
+            std::uint64_t routed_bundles = 0;
+
+            std::uint64_t routed_records = 0;
+
+            for (
+                const auto& [identity, batch]
+                : finished.destinations
+            ) {
+
+                const auto& context =
+                    *contexts.at(batch.mode_index);
+
+                if (context.retire_by_pcr) {
+
+                    const auto [it, inserted] =
+                        pcr_by_partition.emplace(
+                            identity,
+                            identifier
+                        );
+
+                    if (
+                        !inserted
+                        && it->second != identifier
+                    ) {
+
+                        throw std::runtime_error(
+                            "Multiple PCR identities map "
+                            "to one partition"
+                        );
+                    }
+                }
+
+                routed_bundles +=
+                    batch.bundles.size();
+
+                routed_records +=
+                    batch.bundles.size()
+                    * (
+                        batch.destination.layout
+                            == OutputLayout::PairedEnd
+                        ? std::uint64_t{2}
+                        : std::uint64_t{1}
+                    );
+            }
+
+            if (
+                routed_bundles != slice_bundles
+                || routed_records != slice_records
+            ) {
+
+                throw std::runtime_error(
+                    "Finalized slice output count mismatch"
+                );
+            }
+
+            relaxed_output_reduction_seconds +=
+                elapsed(reduction_start);
+
+            const auto write_start =
+                Clock::now();
+
+            // P07B4 retains the existing physical
+            // writer. P07B5 will replace this loop
+            // with partition-local fragment tasks.
+
+            for (
+                const auto& [identity, batch]
+                : finished.destinations
+            ) {
+
+                (void)identity;
+
+                for (const auto& bundle : batch.bundles) {
+
+                    partitions.write(
+                        batch.destination,
+                        bundle
+                    );
+                }
+            }
+
+            writing_seconds +=
+                elapsed(write_start);
+
+            emitted += slice_bundles;
+
+            written_records_total += slice_records;
+
+            retained_bases += slice_bases;
+
+            auto& stats =
+                group_statistics.at(
+                    finished.group_index
+                );
+
+            if (slice_bundles) {
+
+                stats["emitted_bundles"] =
+                    stats.value(
+                        "emitted_bundles",
+                        std::uint64_t{0}
+                    ) + slice_bundles;
+            }
+
+            stats["retained_bases"] =
+                stats.value(
+                    "retained_bases",
+                    std::uint64_t{0}
+                ) + slice_bases;
+        };
+
+
+        // Include completed-but-uncollected output
+        // results in the outstanding task limit.
+
+        std::deque<
+            std::future<FinalizedSlice>
+        > pending_output;
+
+        relaxed_output_pending_limit =
+            std::max<std::size_t>(
+                2,
+                std::min<std::size_t>(
+                    16,
+                    total_threads
+                )
+            );
+
+        // Completion order, not submission order.
+        //
+        // This also handles the zero-worker pipeline:
+        // coordinator_progress executes queued work.
+
+        auto collect_output =
+            [&](bool wait) -> bool
+        {
+            while (true) {
+
+                for (
+                    auto it = pending_output.begin();
+                    it != pending_output.end();
+                    ++it
+                ) {
+
+                    if (
+                        it->wait_for(
+                            std::chrono::milliseconds(0)
+                        )
+                        != std::future_status::ready
+                    ) {
+
+                        continue;
+                    }
+
+                    auto finished = it->get();
+
+                    pending_output.erase(it);
+
+                    consume_finalized(
+                        std::move(finished)
+                    );
+
+                    return true;
+                }
+
+                if (!wait || pending_output.empty()) {
+
+                    return false;
+                }
+
+                relaxed_pipeline
+                    ->coordinator_progress();
+            }
+        };
+
+
         ProcessedSlice slice;
 
         while (relaxed_pipeline->next(slice)) {
+
+
 
             ++batches_processed;
 
@@ -2274,179 +2865,91 @@ Json execute_serial(
                 }
             }
 
-            std::uint64_t slice_bases = 0;
 
-            std::uint64_t slice_emitted = 0;
+            // Reduce global counter operations from
+            // one per molecule to one per distinct
+            // counter key in the molecular slice.
 
-            const auto identifier =
-                ultima
-                ? expected_rg(
-                    manifest.groups.at(
-                        slice.group_index
+            const auto reservation_start =
+                Clock::now();
+
+            for (
+                auto& [key, range]
+                : slice.counter_ranges
+            ) {
+
+                range.next = counters.reserve(
+                    key,
+                    range.remaining
+                );
+
+                ++relaxed_counter_reservations;
+
+                relaxed_reserved_counters +=
+                    range.remaining;
+            }
+
+            relaxed_output_reduction_seconds +=
+                elapsed(reservation_start);
+
+            if (!slice.outputs.empty()) {
+
+                while (
+                    pending_output.size()
+                    >= relaxed_output_pending_limit
+                ) {
+
+                    collect_output(true);
+                }
+
+                // Capture all task-owned molecular data
+                // by value. The finalizer itself refers
+                // only to immutable mode components.
+                //
+                // A failed task aborts the unpublished
+                // run; counter reservations are never
+                // rolled back or reused.
+
+                auto task =
+                    [
+                        finalize_slice,
+                        group_index = slice.group_index,
+                        outputs = std::move(slice.outputs),
+                        ranges = std::move(
+                            slice.counter_ranges
+                        )
+                    ]() mutable
+                {
+                    return finalize_slice(
+                        group_index,
+                        std::move(outputs),
+                        std::move(ranges)
+                    );
+                };
+
+                pending_output.push_back(
+                    relaxed_pipeline->submit_downstream(
+                        std::move(task)
                     )
-                )
-                : std::string{};
-
-            // Temporary centralized output finalization.
-            //
-            // The next milestone will reserve counter
-            // ranges and finalize these outputs in workers.
-
-            for (auto& output : slice.outputs) {
-
-                auto& context =
-                    *contexts.at(output.mode_index);
-
-                const auto assembly_start =
-                    Clock::now();
-
-                const auto key =
-                    output.prepared.counter_key;
-
-                const auto counter =
-                    counters.reserve(key, 1);
-
-                auto assembled =
-                    context.assembler.finalize(
-                        std::move(output.prepared),
-                        counter
-                    );
-
-                const auto destination =
-                    context.router.route(assembled);
-
-                if (context.retire_by_pcr) {
-
-                    const auto [it, inserted] =
-                        pcr_by_partition.emplace(
-                            destination.identity,
-                            identifier
-                        );
-
-                    if (
-                        !inserted
-                        && it->second != identifier
-                    ) {
-
-                        throw std::runtime_error(
-                            "Multiple PCR identities map "
-                            "to one partition"
-                        );
-                    }
-                }
-
-                ++context.cell_counts[
-                    assembled.barcode_identity
-                ];
-
-                auto cell_identity =
-                    assembled.barcode_identity;
-
-                if (multimode) {
-
-                    cell_identity.insert(
-                        cell_identity.begin(),
-                        context.name
-                    );
-                }
-
-                ++cell_counts[cell_identity];
-
-                if (context.sample_counts_enabled) {
-
-                    ++context.sample_counts[
-                        assembled.sample
-                    ];
-                }
-
-                if (context.tier_counts_enabled) {
-
-                    for (
-                        auto first =
-                            assembled.tier_samples.begin();
-                        first != assembled.tier_samples.end();
-                        ++first
-                    ) {
-
-                        ++context.tier_counts
-                            .at(first->first)
-                            .at(first->second);
-
-                        for (
-                            auto second = std::next(first);
-                            second != assembled.tier_samples.end();
-                            ++second
-                        ) {
-
-                            ++context.tier_pair_counts
-                                .at({
-                                    first->first,
-                                    second->first
-                                })[{
-                                    first->second,
-                                    second->second
-                                }];
-                        }
-                    }
-                }
-
-                assembly_seconds +=
-                    elapsed(assembly_start);
-
-                const auto write_start =
-                    Clock::now();
-
-                partitions.write(
-                    destination,
-                    assembled.bundle
                 );
 
-                writing_seconds +=
-                    elapsed(write_start);
+                ++relaxed_output_tasks;
 
-                ++emitted;
-
-                ++slice_emitted;
-
-                const auto records =
-                    assembled.bundle.second
-                    ? std::uint64_t{2}
-                    : std::uint64_t{1};
-
-                written_records_total += records;
-
-                context.written_records += records;
-
-                const auto bases =
-                    assembled.bundle.first.sequence.size()
-                    + (
-                        assembled.bundle.second
-                        ? assembled.bundle.second
-                            ->sequence.size()
-                        : 0
+                relaxed_peak_pending_output_tasks =
+                    std::max(
+                        relaxed_peak_pending_output_tasks,
+                        pending_output.size()
                     );
 
-                retained_bases += bases;
+            } else if (!slice.counter_ranges.empty()) {
 
-                context.retained_bases += bases;
-
-                slice_bases += bases;
-            }
-
-            if (slice_emitted) {
-
-                add_count(
-                    stats,
-                    "emitted_bundles",
-                    slice_emitted
+                throw std::logic_error(
+                    "Counter demand without prepared outputs"
                 );
             }
 
-            add_count(
-                stats,
-                "retained_bases",
-                slice_bases
-            );
+            while (collect_output(false)) {
+            }
 
             // Preserve lifecycle progress reporting
             // without a per-record coordinator check.
@@ -2481,6 +2984,22 @@ Json execute_serial(
                 last_progress = Clock::now();
             }
         }
+
+        while (!pending_output.empty()) {
+
+            collect_output(true);
+        }
+
+        if (relaxed_reserved_counters != emitted) {
+
+            throw std::runtime_error(
+                "Reserved counter and output count mismatch"
+            );
+        }
+
+        assembly_seconds =
+            relaxed_finalization_worker_seconds
+            + relaxed_output_reduction_seconds;
 
     } else {
 
@@ -3299,13 +3818,22 @@ Json execute_serial(
         {"input_groups", group_statistics},
 
         {"completed_input_groups",
-            reader.exhausted_groups()},
+            relaxed_pipeline
+            ? relaxed_pipeline->exhausted_groups()
+            : reader.exhausted_groups()},
 
         {"capped_input_groups",
-            reader.capped_groups()},
+            relaxed_pipeline
+            ? relaxed_pipeline->capped_groups()
+            : reader.capped_groups()},
 
         {"traversed_input_groups",
-            reader.completed_groups()},
+            relaxed_pipeline
+            ? (
+                relaxed_pipeline->exhausted_groups()
+                + relaxed_pipeline->capped_groups()
+            )
+            : reader.completed_groups()},
 
         {"partition_roles",
             assembler.partition_roles()},
@@ -3467,6 +3995,136 @@ Json execute_serial(
 
         report["partition_retirement_policy"] =
             "per_mode";
+    }
+
+
+    if (relaxed_pipeline) {
+
+        const auto scheduler =
+            relaxed_pipeline->statistics();
+
+        const auto task_stats =
+            relaxed_pipeline->task_statistics();
+
+        const auto& options =
+            relaxed_pipeline->options();
+
+        auto& parallel =
+            report["parallel_execution"];
+
+        parallel["worker_model"] =
+            "shared_application_pool";
+
+        parallel["application_workers"] =
+            options.workers;
+
+        parallel["coordinator_threads"] = 1;
+
+        parallel["physical_batch_capacity"] =
+            options.batch_capacity;
+
+        parallel["molecular_slice_size"] =
+            options.molecular_slice_size;
+
+        parallel["peak_active_input_groups"] =
+            scheduler.peak_active_groups;
+
+        parallel["maximum_active_input_groups"] =
+            options.active_groups;
+
+        parallel["peak_active_application_tasks"] =
+            task_stats.peak_active;
+
+        parallel["task_queue_capacity"] =
+            task_stats.capacity;
+
+        parallel["peak_task_queue"] =
+            task_stats.peak_queued;
+
+        parallel["tasks_submitted"] =
+            task_stats.submitted;
+
+        parallel["tasks_completed"] =
+            task_stats.completed;
+
+        parallel["tasks_cancelled"] =
+            task_stats.cancelled;
+
+        parallel["task_submission_rejections"] =
+            task_stats.rejected;
+
+        parallel["molecular_slices_collected"] =
+            scheduler.batches_processed;
+
+        parallel["peak_pending_molecular_slices"] =
+            scheduler.peak_outstanding_batches;
+
+        parallel["output_tasks_submitted"] =
+            relaxed_output_tasks;
+
+        parallel["output_pending_task_limit"] =
+            relaxed_output_pending_limit;
+
+        parallel["peak_pending_output_tasks"] =
+            relaxed_peak_pending_output_tasks;
+
+        parallel["counter_range_reservations"] =
+            relaxed_counter_reservations;
+
+        parallel["reserved_output_counters"] =
+            relaxed_reserved_counters;
+
+        parallel["mean_counter_reservation_size"] =
+            relaxed_counter_reservations
+            ? (
+                static_cast<double>(
+                    relaxed_reserved_counters
+                )
+                / relaxed_counter_reservations
+            )
+            : 0.0;
+
+        // Retain selected legacy report fields for
+        // compatibility, with explicit semantics.
+
+        parallel["persistent_assay_workers"] =
+            options.workers;
+
+        parallel["pipeline_chunk_size"] =
+            options.molecular_slice_size;
+
+        parallel["peak_assay_threads"] =
+            task_stats.peak_active;
+
+        parallel["legacy_worker_field_semantics"] =
+            "shared application workers, not dedicated assay workers";
+
+        report["partition_retirement_policy"] =
+            "finalize_only";
+
+        if (multimode) {
+
+            for (const auto& context : contexts) {
+
+                report["modes"][context->name]
+                    ["retirement_policy"] =
+                        "finalize_only";
+            }
+        }
+
+        report["timing"]
+            ["output_finalization_worker_seconds"] =
+                relaxed_finalization_worker_seconds;
+
+        report["timing"]
+            ["output_coordinator_reduction_seconds"] =
+                relaxed_output_reduction_seconds;
+
+        report["timing"]
+            ["stage_timing_semantics"] =
+                "overlapping stages; molecular and finalization "
+                "worker times are summed elapsed times; "
+                "reading includes scheduling latency";
     }
 
     // Archive universal molecular QC.

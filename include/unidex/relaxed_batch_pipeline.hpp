@@ -204,6 +204,88 @@ public:
         }
     }
 
+
+    // Submit additional application work to the same
+    // bounded task pool used by physical input and
+    // molecular processing.
+    //
+    // Coordinator only. Worker tasks must never wait
+    // for other tasks in this pool.
+
+    template <typename Function>
+    auto submit_downstream(Function&& function)
+    {
+        if (failed_) {
+
+            throw std::logic_error(
+                "Cannot submit to failed pipeline"
+            );
+        }
+
+        while (true) {
+
+            auto accepted = tasks_.try_submit(
+                ExecutionPriority::Downstream,
+                std::forward<Function>(function)
+            );
+
+            if (accepted) {
+
+                return std::move(*accepted);
+            }
+
+            if (tasks_.statistics().closed) {
+
+                throw std::runtime_error(
+                    "Downstream execution pool is closed"
+                );
+            }
+
+            coordinator_progress();
+        }
+    }
+
+    // A zero-worker pipeline executes queued tasks on
+    // its coordinator. Other configurations wait for
+    // progress without exceeding the worker budget.
+
+    void coordinator_progress()
+    {
+        const auto token =
+            tasks_.progress_token();
+
+        if (!options_.workers && tasks_.run_one()) {
+
+            return;
+        }
+
+        tasks_.wait_for_progress(
+            token,
+            std::chrono::milliseconds(1)
+        );
+    }
+
+    const RelaxedBatchPipelineOptions&
+    options() const noexcept
+    {
+        return options_;
+    }
+
+    ExecutionTaskPoolStatistics
+    task_statistics() const
+    {
+        return tasks_.statistics();
+    }
+
+    std::size_t exhausted_groups() const
+    {
+        return std::count(
+            completion_.begin(),
+            completion_.end(),
+            "eof"
+        );
+    }
+
     const std::vector<std::string>&
     group_completion() const noexcept
     {
