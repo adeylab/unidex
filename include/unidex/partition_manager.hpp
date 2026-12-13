@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/partition_writer.hpp"
+#include "unidex/fastq_fragment_bundle.hpp"
 #include "unidex/molecular_spool.hpp"
 
 #include <filesystem>
@@ -65,6 +66,16 @@ public:
         const OutputBundle& bundle
     );
 
+    // Append a complete single-end or paired-end FASTQ
+    // fragment. The caller serializes manager access.
+    //
+    // Fragment order determines output order.
+
+    void write_fastq_fragment(
+        const PartitionDestination& destination,
+        const EncodedFastqBundle& fragment
+    );
+
     // Permanently close an existing output partition.
     // Its files and statistics remain available for validation.
     void retire(const PartitionIdentity& identity);
@@ -110,6 +121,11 @@ private:
         std::uint64_t bundles = 0;
 
         std::uint64_t records = 0;
+
+        // Fragment output does not require a persistent
+        // compression stream or physical writer.
+
+        bool fragment_output = false;
 
         bool writer_closed = false;
 

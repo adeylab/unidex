@@ -7,6 +7,13 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "unidex/partition_manager.hpp"
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <limits>
+#include <system_error>
+#include <unistd.h>
+
 
 #include <cstdlib>
 #include <fstream>
@@ -545,6 +552,13 @@ void PartitionManager::write(
 
         auto& partition = it->second;
 
+        if (partition.fragment_output) {
+
+            throw std::logic_error(
+                "Cannot mix record and fragment output"
+            );
+        }
+
         if (partition.writer_closed) {
 
             throw std::logic_error(
@@ -608,12 +622,347 @@ void PartitionManager::write(
     }
 }
 
+
+void PartitionManager::write_fastq_fragment(
+    const PartitionDestination& destination,
+    const EncodedFastqBundle& fragment
+)
+{
+    if (finalized_ || failed_) {
+
+        throw std::logic_error(
+            "Partition manager is not writable"
+        );
+    }
+
+    try {
+        const auto& settings =
+            mode_options_.at(destination.mode);
+
+        if (
+            destination.format != settings.format
+            || destination.layout != settings.layout
+        ) {
+
+            throw std::invalid_argument(
+                "Partition output options mismatch"
+            );
+        }
+
+        for (const auto& path : destination.files) {
+
+            if (
+                path.parent_path()
+                != options_.output_directory
+            ) {
+
+                throw std::invalid_argument(
+                    "Output destination outside run directory"
+                );
+            }
+
+            if (
+                path.filename().string()
+                    .starts_with("_unidex_")
+            ) {
+
+                throw std::invalid_argument(
+                    "Reserved UniDex output filename"
+                );
+            }
+        }
+
+
+        validate_fastq_fragment_bundle(
+            fragment,
+            settings
+        );
+
+        // Fragment output bypasses molecular spooling.
+        // The fragment is already fully encoded.
+
+        const bool paired =
+            settings.layout == OutputLayout::PairedEnd;
+
+        const std::size_t required =
+            paired ? 2 : 1;
+
+        if (destination.files.size() != required) {
+
+            throw std::invalid_argument(
+                "FASTQ fragment destination file count mismatch"
+            );
+        }
+
+        if (required > options_.maximum_open_files) {
+
+            throw std::runtime_error(
+                "Insufficient output file budget"
+            );
+        }
+
+        registry_.register_destination(destination);
+
+        auto it = partitions_.find(
+            destination.identity
+        );
+
+        if (it == partitions_.end()) {
+
+            ActivePartition partition;
+
+            partition.destination = destination;
+
+            partition.fragment_output = true;
+
+            for (const auto& final : destination.files) {
+
+                partition.staged_paths.push_back(
+                    staging_ / final.filename()
+                );
+            }
+
+            // New fragment destinations must create
+            // their physical files exclusively.
+
+            for (const auto& path : partition.staged_paths) {
+
+                const int fd = ::open(
+                    path.c_str(),
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                    0666
+                );
+
+                if (fd < 0) {
+
+                    throw std::system_error(
+                        errno,
+                        std::generic_category(),
+                        "Cannot create FASTQ fragment output: "
+                        + path.string()
+                    );
+                }
+
+                ++open_files_;
+
+                if (open_files_ > peak_open_files_)
+                    peak_open_files_ = open_files_;
+
+                const int status = ::close(fd);
+
+                const int saved_errno = errno;
+
+                --open_files_;
+
+                if (status != 0) {
+
+                    throw std::system_error(
+                        saved_errno,
+                        std::generic_category(),
+                        "Cannot close FASTQ fragment output"
+                    );
+                }
+            }
+
+            it = partitions_.emplace(
+                destination.identity,
+                std::move(partition)
+            ).first;
+        }
+
+        auto& partition = it->second;
+
+        if (
+            partition.retired
+            || partition.writer_closed
+        ) {
+            throw std::logic_error(
+                "Cannot append to closed FASTQ partition"
+            );
+        }
+
+        if (!partition.fragment_output) {
+
+            throw std::logic_error(
+                "Cannot mix record and fragment output"
+            );
+        }
+
+        // Ensure counters can be updated before
+        // performing any physical writes.
+
+        const auto bundles = fragment.bundles();
+
+        const auto records = fragment.records();
+
+        if (
+            bundles >
+                std::numeric_limits<std::uint64_t>::max()
+                    - partition.bundles
+            || records >
+                std::numeric_limits<std::uint64_t>::max()
+                    - partition.records
+        ) {
+            throw std::overflow_error(
+                "FASTQ partition count overflow"
+            );
+        }
+
+        // No persistent output descriptors.
+        //
+        // Paired fragments are emitted by one manager
+        // operation. A failure of either mate aborts
+        // the complete unpublished run.
+
+        const auto append =
+            [&](const std::filesystem::path& path,
+                const std::string& bytes) {
+
+                if (
+                    open_files_
+                    >= options_.maximum_open_files
+                ) {
+                    throw std::runtime_error(
+                        "Maximum open output files exceeded"
+                    );
+                }
+
+                const int fd = ::open(
+                    path.c_str(),
+                    O_WRONLY | O_APPEND
+                        | O_CLOEXEC | O_NOFOLLOW
+                );
+
+                if (fd < 0) {
+
+                    throw std::system_error(
+                        errno,
+                        std::generic_category(),
+                        "Cannot reopen FASTQ fragment output: "
+                        + path.string()
+                    );
+                }
+
+                ++open_files_;
+
+                if (open_files_ > peak_open_files_)
+                    peak_open_files_ = open_files_;
+
+                try {
+
+                    std::size_t offset = 0;
+
+                    while (offset < bytes.size()) {
+
+                        // Keep individual system calls
+                        // comfortably below ssize_t limits.
+
+                        const auto remaining =
+                            bytes.size() - offset;
+
+                        const auto count =
+                            remaining > 64ULL * 1024 * 1024
+                            ? 64ULL * 1024 * 1024
+                            : remaining;
+
+                        const auto written = ::write(
+                            fd,
+                            bytes.data() + offset,
+                            count
+                        );
+
+                        if (written < 0) {
+
+                            if (errno == EINTR)
+                                continue;
+
+                            throw std::system_error(
+                                errno,
+                                std::generic_category(),
+                                "FASTQ fragment append failed"
+                            );
+                        }
+
+                        if (!written) {
+
+                            throw std::runtime_error(
+                                "FASTQ fragment append made no progress"
+                            );
+                        }
+
+                        offset +=
+                            static_cast<std::size_t>(
+                                written
+                            );
+                    }
+
+                } catch (...) {
+
+                    ::close(fd);
+
+                    --open_files_;
+
+                    throw;
+                }
+
+                const int status = ::close(fd);
+
+                const int saved_errno = errno;
+
+                --open_files_;
+
+                if (status != 0) {
+
+                    throw std::system_error(
+                        saved_errno,
+                        std::generic_category(),
+                        "FASTQ fragment output close failed"
+                    );
+                }
+            };
+
+        append(
+            partition.staged_paths.at(0),
+            fragment.first.bytes
+        );
+
+        if (fragment.second) {
+
+            append(
+                partition.staged_paths.at(1),
+                fragment.second->bytes
+            );
+        }
+
+        partition.bundles += bundles;
+
+        partition.records += records;
+
+    } catch (...) {
+
+        failed_ = true;
+
+        throw;
+    }
+}
+
 void PartitionManager::close_partition(
     const PartitionIdentity& identity,
     ActivePartition& partition
 )
 {
     if (partition.writer_closed) {
+        return;
+    }
+
+    if (partition.fragment_output) {
+
+        // Each fragment was written and closed during
+        // emission. Normal final output validation
+        // will verify the consolidated physical files.
+
+        partition.writer_closed = true;
+
         return;
     }
 
