@@ -2,6 +2,7 @@
 #include "unidex/barcode_assessment.hpp"
 #include "unidex/ordered_pipeline.hpp"
 #include "unidex/relaxed_batch_pipeline.hpp"
+#include "unidex/parallel_fastq_emitter.hpp"
 #include "unidex/qc_collector.hpp"
 #include "unidex/notifications.hpp"
 #include "unidex/read_architecture.hpp"
@@ -1325,6 +1326,14 @@ Json execute_serial(
 
     double validation_seconds = 0;
 
+    ParallelFastqEmitterStatistics relaxed_fastq_statistics;
+
+    std::size_t relaxed_fastq_target_bytes = 0;
+
+    std::size_t relaxed_fastq_memory_budget = 0;
+
+    std::size_t relaxed_fastq_pending_limit = 0;
+
     double relaxed_finalization_worker_seconds = 0;
 
     double relaxed_output_reduction_seconds = 0;
@@ -2463,6 +2472,35 @@ Json execute_serial(
         // Only the coordinator accesses global counts
         // and the transactional partition manager.
 
+        relaxed_fastq_memory_budget =
+            partition_options.buffer_memory_bytes;
+
+        relaxed_fastq_target_bytes =
+            std::min<std::size_t>(
+                4ULL * 1024ULL * 1024ULL,
+                std::max<std::size_t>(
+                    1,
+                    relaxed_fastq_memory_budget / 8
+                )
+            );
+
+        relaxed_fastq_pending_limit =
+            std::max<std::size_t>(
+                1,
+                total_threads
+            );
+
+        ParallelFastqEmitter<
+            RelaxedBatchPipeline<ProcessedSlice>
+        > fastq_emitter(
+            *relaxed_pipeline,
+            partitions,
+            relaxed_fastq_target_bytes,
+            relaxed_fastq_memory_budget,
+            relaxed_fastq_pending_limit
+        );
+
+
         auto consume_finalized =
             [&](FinalizedSlice finished)
         {
@@ -2651,18 +2689,37 @@ Json execute_serial(
             // with partition-local fragment tasks.
 
             for (
-                const auto& [identity, batch]
+                auto& [identity, batch]
                 : finished.destinations
             ) {
 
                 (void)identity;
 
-                for (const auto& bundle : batch.bundles) {
+                const auto& options =
+                    contexts.at(
+                        batch.mode_index
+                    )->writer_options;
 
-                    partitions.write(
-                        batch.destination,
-                        bundle
-                    );
+                for (auto& bundle : batch.bundles) {
+
+                    if (
+                        batch.destination.format
+                        == OutputFormat::Fastq
+                    ) {
+
+                        fastq_emitter.append(
+                            batch.destination,
+                            options,
+                            std::move(bundle)
+                        );
+
+                    } else {
+
+                        partitions.write(
+                            batch.destination,
+                            bundle
+                        );
+                    }
                 }
             }
 
@@ -2707,10 +2764,7 @@ Json execute_serial(
         relaxed_output_pending_limit =
             std::max<std::size_t>(
                 2,
-                std::min<std::size_t>(
-                    16,
-                    total_threads
-                )
+                2 * total_threads
             );
 
         // Completion order, not submission order.
@@ -2989,6 +3043,28 @@ Json execute_serial(
 
             collect_output(true);
         }
+
+        const auto fastq_finish_start =
+            Clock::now();
+
+        fastq_emitter.finish();
+
+        writing_seconds +=
+            elapsed(fastq_finish_start);
+
+        relaxed_fastq_statistics =
+            fastq_emitter.statistics();
+
+        if (
+            relaxed_fastq_statistics.bundles_written
+                != relaxed_fastq_statistics.bundles_accepted
+        ) {
+
+            throw std::runtime_error(
+                "Parallel FASTQ output accounting mismatch"
+            );
+        }
+
 
         if (relaxed_reserved_counters != emitted) {
 
@@ -4111,6 +4187,75 @@ Json execute_serial(
                         "finalize_only";
             }
         }
+
+
+        const auto& fastq =
+            relaxed_fastq_statistics;
+
+        report["fastq_emission"] = {
+
+            {"strategy",
+                "destination_accumulated_fragments"},
+
+            {"target_uncompressed_bytes",
+                relaxed_fastq_target_bytes},
+
+            {"estimated_memory_budget_bytes",
+                relaxed_fastq_memory_budget},
+
+            {"memory_budget_semantics",
+                "estimated_soft_output_buffer_bound"},
+
+            {"pending_fragment_limit",
+                relaxed_fastq_pending_limit},
+
+            {"bundles_accepted",
+                fastq.bundles_accepted},
+
+            {"bundles_written",
+                fastq.bundles_written},
+
+            {"records_written",
+                fastq.records_written},
+
+            {"fragments_submitted",
+                fastq.fragments_submitted},
+
+            {"fragments_written",
+                fastq.fragments_written},
+
+            {"compressed_bytes",
+                fastq.compressed_bytes},
+
+            {"uncompressed_bytes",
+                fastq.uncompressed_bytes},
+
+            {"target_flushes",
+                fastq.target_flushes},
+
+            {"pressure_flushes",
+                fastq.pressure_flushes},
+
+            {"final_flushes",
+                fastq.final_flushes},
+
+            {"peak_buffered_destinations",
+                fastq.peak_buffered_destinations},
+
+            {"peak_pending_fragments",
+                fastq.peak_pending_fragments},
+
+            {"peak_estimated_bytes",
+                fastq.peak_estimated_bytes}
+        };
+
+        report["timing"]
+            ["fastq_encoding_worker_seconds"] =
+                fastq.encoding_worker_seconds;
+
+        report["timing"]
+            ["fastq_physical_write_seconds"] =
+                fastq.physical_write_seconds;
 
         report["timing"]
             ["output_finalization_worker_seconds"] =
