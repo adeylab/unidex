@@ -35,6 +35,23 @@ struct AssembledOutput {
     std::map<std::string, std::string> tier_samples;
 };
 
+// Output preparation is independent of global counters.
+//
+// Prepared records have not yet received their final names.
+// They must not be passed to a writer before finalization.
+
+struct PreparedOutput {
+
+    AssembledOutput assembled;
+
+    OutputCounterManager::Key counter_key;
+
+    std::string formatted_barcodes;
+
+    std::string original_name;
+};
+
+
 class OutputAssembler {
 
 public:
@@ -43,6 +60,24 @@ public:
         const std::string& run,
         const ResolvedMode& mode
     );
+
+    // Counter-independent molecular output preparation.
+    // Safe for concurrent calls on an immutable assembler.
+
+    PreparedOutput prepare(
+        const AssayResult& result
+    ) const;
+
+    // Assign final names and validate completed records.
+    // Does not modify global counter state.
+
+    AssembledOutput finalize(
+        PreparedOutput prepared,
+        std::uint64_t counter
+    ) const;
+
+    // Compatibility interface preserving existing
+    // counter validation and commitment semantics.
 
     AssembledOutput assemble(
         const AssayResult& result,

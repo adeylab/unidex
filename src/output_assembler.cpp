@@ -467,9 +467,8 @@ std::string OutputAssembler::render_tag(
 }
 
 
-AssembledOutput OutputAssembler::assemble(
-    const AssayResult& result,
-    OutputCounterManager& counters
+PreparedOutput OutputAssembler::prepare(
+    const AssayResult& result
 ) const
 {
     if (!result.assigned()) {
@@ -493,7 +492,11 @@ AssembledOutput OutputAssembler::assemble(
         );
     }
 
-    AssembledOutput assembled;
+    PreparedOutput prepared;
+
+    auto& assembled = prepared.assembled;
+
+    prepared.original_name = result.identity;
 
     assembled.mode = mode_;
 
@@ -515,7 +518,7 @@ AssembledOutput OutputAssembler::assemble(
             identity_roles_
         );
 
-    const auto formatted =
+    prepared.formatted_barcodes =
         format_barcode_combination(
             result,
             resolver_,
@@ -523,37 +526,12 @@ AssembledOutput OutputAssembler::assemble(
             barcode_separator_
         );
 
-    const auto counter_key =
+    prepared.counter_key =
         OutputCounterManager::make_key(
             counter_scope_,
             mode_,
             assembled.barcode_identity
         );
-
-    assembled.counter =
-        counters.peek_next(counter_key);
-
-    auto name =
-        name_template_->render({
-
-            {"barcodes", formatted},
-
-            {"counter",
-                std::to_string(assembled.counter)},
-
-            {"original_name", result.identity},
-
-            {"mode", mode_},
-
-            {"run", run_},
-
-            {"sample", assembled.sample}
-        });
-
-    for (const auto& role : annotation_roles_) {
-        name += annotation_separator_;
-        name += assembled.tier_samples.at(role);
-    }
 
     for (const auto& role : partition_roles_) {
 
@@ -638,7 +616,6 @@ AssembledOutput OutputAssembler::assemble(
 
         OutputRecord record;
 
-        record.name = name;
 
         record.sequence = retained.sequence;
 
@@ -650,7 +627,6 @@ AssembledOutput OutputAssembler::assemble(
 
         record.string_tags = tags;
 
-        validate_output_record(record);
 
         return record;
     };
@@ -678,13 +654,110 @@ AssembledOutput OutputAssembler::assemble(
             );
     }
 
-    // Consume one counter only after the
-    // complete molecular bundle validates.
+    return prepared;
+}
+
+
+AssembledOutput OutputAssembler::finalize(
+    PreparedOutput prepared,
+    std::uint64_t counter
+) const
+{
+    if (!counter) {
+        throw std::invalid_argument(
+            "Output counter must be one-based"
+        );
+    }
+
+    auto& assembled = prepared.assembled;
+
+    if (assembled.mode != mode_) {
+        throw std::invalid_argument(
+            "Prepared output belongs to a different mode"
+        );
+    }
+
+    const bool paired =
+        layout_ == OutputLayout::PairedEnd;
 
     if (
-        counters.next(counter_key)
-        != assembled.counter
+        assembled.bundle.second.has_value()
+        != paired
     ) {
+        throw std::invalid_argument(
+            "Prepared output layout mismatch"
+        );
+    }
+
+    assembled.counter = counter;
+
+    auto name =
+        name_template_->render({
+
+            {"barcodes", prepared.formatted_barcodes},
+
+            {"counter",
+                std::to_string(assembled.counter)},
+
+            {"original_name", prepared.original_name},
+
+            {"mode", mode_},
+
+            {"run", run_},
+
+            {"sample", assembled.sample}
+        });
+
+    for (const auto& role : annotation_roles_) {
+        name += annotation_separator_;
+        name += assembled.tier_samples.at(role);
+    }
+
+    assembled.bundle.first.name = name;
+
+    validate_output_record(
+        assembled.bundle.first
+    );
+
+    if (assembled.bundle.second) {
+
+        assembled.bundle.second->name =
+            std::move(name);
+
+        validate_output_record(
+            *assembled.bundle.second
+        );
+    }
+
+    return std::move(assembled);
+}
+
+
+AssembledOutput OutputAssembler::assemble(
+    const AssayResult& result,
+    OutputCounterManager& counters
+) const
+{
+    auto prepared = prepare(result);
+
+    const auto counter =
+        counters.peek_next(
+            prepared.counter_key
+        );
+
+    auto key =
+        std::move(prepared.counter_key);
+
+    auto assembled =
+        finalize(
+            std::move(prepared),
+            counter
+        );
+
+    // Preserve original behavior: consume a counter
+    // only after successful output validation.
+
+    if (counters.next(key) != counter) {
 
         throw std::logic_error(
             "Output counter changed unexpectedly"

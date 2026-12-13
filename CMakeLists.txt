@@ -177,6 +177,7 @@ if(BUILD_TESTING)
         tests/unit/test_output_writers.cpp
         tests/unit/test_barcode_representation.cpp
         tests/unit/test_output_assembler.cpp
+        tests/unit/test_output_counter_reservation.cpp
         tests/unit/test_partition_router.cpp
         tests/unit/test_partition_manager.cpp
     tests/unit/test_bundle_codec.cpp

@@ -108,6 +108,48 @@ public:
         return value;
     }
 
+    // Reserve a contiguous range of one-based counters.
+    //
+    // Returns the first value in the reserved range.
+    // Only the ordered coordinator may modify counters.
+
+    std::uint64_t reserve(
+        const Key& key,
+        std::uint64_t count
+    )
+    {
+        if (!count) {
+
+            throw std::invalid_argument(
+                "Cannot reserve zero output counters"
+            );
+        }
+
+        const auto found =
+            counters_.find(key);
+
+        const auto current =
+            found == counters_.end()
+            ? std::uint64_t{0}
+            : found->second;
+
+        if (
+            count >
+            std::numeric_limits<
+                std::uint64_t
+            >::max() - current
+        ) {
+            throw std::overflow_error(
+                "Output counter reservation overflow"
+            );
+        }
+
+        counters_[key] = current + count;
+
+        return current + 1;
+    }
+
+
     std::size_t key_count() const noexcept
     {
         return counters_.size();
