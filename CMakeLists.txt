@@ -180,6 +180,7 @@ if(BUILD_TESTING)
         tests/unit/test_fastq_fragment.cpp
         tests/unit/test_shared_alignment_writer.cpp
         tests/unit/test_fragment_partition_manager.cpp
+        tests/unit/test_execution_task_pool.cpp
         tests/unit/test_barcode_representation.cpp
         tests/unit/test_output_assembler.cpp
         tests/unit/test_output_counter_reservation.cpp
