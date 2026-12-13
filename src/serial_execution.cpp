@@ -1562,9 +1562,90 @@ Json execute_serial(
     };
 
 
+
+    // Compact worker-local accounting and prepared outputs.
+    //
+    // No physical sequencing records survive this boundary.
+
+    struct SliceModeStatistics {
+
+        ModeQc qc;
+
+        std::map<std::string, std::uint64_t>
+            outcomes;
+
+        std::uint64_t matched = 0;
+
+        std::uint64_t emitted = 0;
+
+        explicit SliceModeStatistics(
+            const ModeQc& empty_qc
+        )
+            : qc(empty_qc)
+        {
+        }
+    };
+
+    struct SliceOutput {
+
+        std::size_t mode_index;
+
+        PreparedOutput prepared;
+    };
+
+    struct ProcessedSlice {
+
+        std::size_t group_index = 0;
+
+        std::uint64_t physical = 0;
+
+        std::uint64_t assigned = 0;
+
+        std::uint64_t matched_none = 0;
+
+        std::uint64_t matched_one = 0;
+
+        std::uint64_t matched_multiple = 0;
+
+        std::uint64_t policy_rejected = 0;
+
+        std::optional<RunInputQc> input_qc;
+
+        std::map<std::string, std::uint64_t>
+            outcomes;
+
+        std::vector<SliceModeStatistics> modes;
+
+        std::vector<std::vector<std::uint64_t>>
+            overlap;
+
+        std::vector<SliceOutput> outputs;
+    };
+
+    // Immutable empty QC templates.
+    //
+    // Workers must not copy the live accumulators while
+    // the coordinator is merging other results.
+
+    const RunInputQc empty_input_qc(
+        config.value("qc", Json::object())
+    );
+
+    std::vector<ModeQc> empty_mode_qc;
+
+    empty_mode_qc.reserve(contexts.size());
+
+    for (const auto& context : contexts) {
+
+        empty_mode_qc.push_back(
+            context->qc
+        );
+    }
+
     std::unique_ptr<
-        RelaxedBatchPipeline<Batch>
+        RelaxedBatchPipeline<ProcessedSlice>
     > relaxed_pipeline;
+
 
     if (relaxed_order) {
 
@@ -1622,17 +1703,59 @@ Json execute_serial(
         options.reader_options.fastq.backend =
             FastqBackend::Automatic;
 
+
         auto relaxed_processor =
             [&](const SequencingBatch& source,
                 std::size_t begin,
-                std::size_t end) -> Batch
+                std::size_t end) -> ProcessedSlice
         {
-            Batch result;
+            ProcessedSlice slice;
 
-            result.reserve(end - begin);
-
-            const auto group_index =
+            slice.group_index =
                 source.position().input_group_index;
+
+            slice.physical = end - begin;
+
+            slice.input_qc.emplace(
+                empty_input_qc
+            );
+
+            slice.modes.reserve(contexts.size());
+
+            for (const auto& empty : empty_mode_qc) {
+
+                slice.modes.emplace_back(empty);
+            }
+
+            slice.overlap.assign(
+                contexts.size(),
+                std::vector<std::uint64_t>(
+                    contexts.size(),
+                    0
+                )
+            );
+
+            slice.outputs.reserve(end - begin);
+
+            const auto& group =
+                manifest.groups.at(
+                    slice.group_index
+                );
+
+            const auto identifier =
+                ultima
+                ? expected_rg(group)
+                : std::string{};
+
+            // Reuse temporary vectors within this slice.
+
+            std::vector<AssayResult> results;
+
+            std::vector<std::size_t> matching;
+
+            results.reserve(contexts.size());
+
+            matching.reserve(contexts.size());
 
             for (
                 std::size_t i = begin;
@@ -1640,60 +1763,301 @@ Json execute_serial(
                 ++i
             ) {
 
-                const auto view =
-                    source.view(i);
+                const auto view = source.view(i);
 
-                EvaluatedBundle item;
+                slice.input_qc->observe(view);
 
-                item.input.input_group_index =
-                    group_index;
+                // Preserve the original physical-input
+                // validation and exclusion order.
 
-                item.input.input_group_id =
-                    manifest.groups.at(
-                        group_index
-                    ).id;
+                if (alignment_input) {
 
-                item.input.group_ordinal =
-                    view.group_ordinal();
+                    const auto* record =
+                        view.find(
+                            manifest.required_streams.front()
+                        );
 
-                // Relaxed ordering does not assign
-                // a manifest-traversal global ordinal.
+                    if (!record) {
 
-                item.input.global_ordinal =
-                    view.global_ordinal().value_or(0);
+                        throw std::runtime_error(
+                            "Missing physical alignment stream"
+                        );
+                    }
 
-                // Temporary compatibility boundary:
-                // the existing consumer still requires
-                // an owning physical input bundle.
+                    const auto flags =
+                        record->alignment_flags;
 
-                item.input.bundle =
-                    view.materialize();
+                    if (flags & (0x100 | 0x800)) {
 
-                if (eligible_for_assay(item.input)) {
+                        ++slice.outcomes[
+                            "excluded_alignment"
+                        ];
 
-                    item.results.reserve(
-                        contexts.size()
-                    );
+                        continue;
+                    }
 
-                    for (const auto& context : contexts) {
+                    if (
+                        !(flags & 0x4)
+                        || (flags & 0x1)
+                        || (flags & 0x10)
+                    ) {
 
-                        item.results.push_back(
-                            context->assay.process(view)
+                        throw std::runtime_error(
+                            "Unsupported physical alignment flags "
+                            "in input group " + group.id
+                        );
+                    }
+
+                    if (
+                        ultima
+                        && (
+                            !record->read_group
+                            || *record->read_group
+                                != identifier
+                        )
+                    ) {
+
+                        throw std::runtime_error(
+                            "Input-specific RG mismatch in "
+                            + group.id
                         );
                     }
                 }
 
-                result.push_back(
-                    std::move(item)
-                );
+                bool empty_sequence = false;
+
+                bool missing_qualities = false;
+
+                for (
+                    std::size_t stream = 0;
+                    stream < view.layout().size();
+                    ++stream
+                ) {
+
+                    const auto& record =
+                        view.record(stream);
+
+                    empty_sequence |=
+                        record.sequence.empty();
+
+                    missing_qualities |=
+                        !record.qualities;
+
+                    if (
+                        record.qualities
+                        && record.sequence.size()
+                            != record.qualities->size()
+                    ) {
+
+                        throw std::runtime_error(
+                            "Sequence/quality length mismatch in "
+                            + group.id
+                        );
+                    }
+                }
+
+                if (empty_sequence) {
+
+                    ++slice.outcomes["empty_sequence"];
+
+                    continue;
+                }
+
+                if (missing_qualities) {
+
+                    ++slice.outcomes["missing_qualities"];
+
+                    continue;
+                }
+
+                // Molecular recognition operates directly
+                // on the immutable physical batch view.
+
+                results.clear();
+
+                matching.clear();
+
+                for (
+                    std::size_t mode_index = 0;
+                    mode_index < contexts.size();
+                    ++mode_index
+                ) {
+
+                    const auto& context =
+                        *contexts[mode_index];
+
+                    auto& local =
+                        slice.modes[mode_index];
+
+                    results.push_back(
+                        context.assay.process(view)
+                    );
+
+                    const auto& result =
+                        results.back();
+
+                    ++local.outcomes[
+                        assay_status_name(result.status)
+                    ];
+
+                    local.qc.observe_evaluation(
+                        result
+                    );
+
+                    if (result.assigned()) {
+
+                        ++local.matched;
+
+                        matching.push_back(mode_index);
+                    }
+                }
+
+                for (const auto a : matching) {
+
+                    for (const auto b : matching) {
+
+                        ++slice.overlap[a][b];
+                    }
+                }
+
+                if (matching.empty()) {
+
+                    ++slice.matched_none;
+
+                    ++slice.outcomes[
+                        multimode
+                        ? "no_matching_mode"
+                        : assay_status_name(
+                            results.front().status
+                        )
+                    ];
+
+                    continue;
+                }
+
+                if (matching.size() == 1) {
+
+                    ++slice.matched_one;
+
+                } else {
+
+                    ++slice.matched_multiple;
+                }
+
+                if (
+                    assignment_policy == "unique"
+                    && matching.size() > 1
+                ) {
+
+                    ++slice.policy_rejected;
+
+                    ++slice.outcomes[
+                        "ambiguous_mode"
+                    ];
+
+                    continue;
+                }
+
+                if (assignment_policy == "first") {
+
+                    matching.resize(1);
+                }
+
+                ++slice.assigned;
+
+                ++slice.outcomes["assigned"];
+
+                for (const auto mode_index : matching) {
+
+                    const auto& context =
+                        *contexts[mode_index];
+
+                    const auto& result =
+                        results[mode_index];
+
+                    auto& local =
+                        slice.modes[mode_index];
+
+                    auto prepared =
+                        context.assembler.prepare(
+                            result
+                        );
+
+                    const auto& assembled =
+                        prepared.assembled;
+
+                    if (
+                        assembled.bundle.second.has_value()
+                        != (
+                            context.writer_options.layout
+                            == OutputLayout::PairedEnd
+                        )
+                    ) {
+
+                        throw std::runtime_error(
+                            "Unexpected assembled output layout"
+                        );
+                    }
+
+                    if (
+                        context.retire_by_pcr
+                        && context.writer_options.format
+                            != OutputFormat::Fastq
+                        && (
+                            !assembled.bundle.first.read_group
+                            || *assembled.bundle.first.read_group
+                                != identifier
+                        )
+                    ) {
+
+                        throw std::runtime_error(
+                            "Unexpected assembled output identity"
+                        );
+                    }
+
+                    // Preserve the input-specific PCR
+                    // consistency check, independently
+                    // of partition retirement policy.
+
+                    if (context.retire_by_pcr) {
+
+                        const auto& pcr =
+                            result.barcodes.at("PCR");
+
+                        if (
+                            !pcr.metadata
+                            || pcr.matching_sequence
+                                != identifier
+                        ) {
+
+                            throw std::runtime_error(
+                                "Partition PCR metadata disagrees "
+                                "with physical input identity"
+                            );
+                        }
+                    }
+
+                    local.qc.observe_emission(
+                        result
+                    );
+
+                    ++local.emitted;
+
+                    slice.outputs.push_back(
+                        SliceOutput{
+                            mode_index,
+                            std::move(prepared)
+                        }
+                    );
+                }
             }
 
-            return result;
+            return slice;
         };
 
         relaxed_pipeline =
             std::make_unique<
-                RelaxedBatchPipeline<Batch>
+                RelaxedBatchPipeline<ProcessedSlice>
             >(
                 manifest,
                 options,
@@ -1719,17 +2083,7 @@ Json execute_serial(
     {
         batch.clear();
 
-        batch_cursor = 0;        if (relaxed_pipeline) {
-
-            if (!relaxed_pipeline->next(batch)) {
-
-                reader_eof =
-                    relaxed_pipeline->traversed_all_groups();
-
-                return false;
-            }
-
-        } else if (pipeline) {
+        batch_cursor = 0;        if (pipeline) {
             if (!pipeline->next(batch)) {
 
                 return false;
@@ -1815,7 +2169,323 @@ Json execute_serial(
 
     auto last_progress = Clock::now();
 
+
+    if (relaxed_pipeline) {
+
+        ProcessedSlice slice;
+
+        while (relaxed_pipeline->next(slice)) {
+
+            ++batches_processed;
+
+            peak_batch_bundles =
+                std::max<std::size_t>(
+                    peak_batch_bundles,
+                    slice.physical
+                );
+
+            physical += slice.physical;
+
+            assigned += slice.assigned;
+
+            matched_none += slice.matched_none;
+
+            matched_one += slice.matched_one;
+
+            matched_multiple += slice.matched_multiple;
+
+            policy_rejected += slice.policy_rejected;
+
+            input_qc.merge(*slice.input_qc);
+
+            auto& stats =
+                group_statistics.at(
+                    slice.group_index
+                );
+
+            auto add_count =
+                [](Json& doc,
+                    const std::string& key,
+                    std::uint64_t value) {
+
+                    doc[key] =
+                        doc.value(
+                            key,
+                            std::uint64_t{0}
+                        ) + value;
+                };
+
+            add_count(
+                stats,
+                "physical_records",
+                slice.physical
+            );
+
+            add_count(
+                stats,
+                "assigned",
+                slice.assigned
+            );
+
+            for (const auto& [status, count] :
+                slice.outcomes) {
+
+                outcomes[status] += count;
+
+                add_count(
+                    stats["outcomes"],
+                    status,
+                    count
+                );
+            }
+
+            for (
+                std::size_t i = 0;
+                i < contexts.size();
+                ++i
+            ) {
+
+                auto& context =
+                    *contexts[i];
+
+                const auto& local =
+                    slice.modes[i];
+
+                context.qc.merge(local.qc);
+
+                context.matched += local.matched;
+
+                context.emitted += local.emitted;
+
+                for (const auto& [status, count] :
+                    local.outcomes) {
+
+                    context.outcomes[status] += count;
+                }
+
+                for (
+                    std::size_t j = 0;
+                    j < contexts.size();
+                    ++j
+                ) {
+
+                    overlap[i][j] +=
+                        slice.overlap[i][j];
+                }
+            }
+
+            std::uint64_t slice_bases = 0;
+
+            std::uint64_t slice_emitted = 0;
+
+            const auto identifier =
+                ultima
+                ? expected_rg(
+                    manifest.groups.at(
+                        slice.group_index
+                    )
+                )
+                : std::string{};
+
+            // Temporary centralized output finalization.
+            //
+            // The next milestone will reserve counter
+            // ranges and finalize these outputs in workers.
+
+            for (auto& output : slice.outputs) {
+
+                auto& context =
+                    *contexts.at(output.mode_index);
+
+                const auto assembly_start =
+                    Clock::now();
+
+                const auto key =
+                    output.prepared.counter_key;
+
+                const auto counter =
+                    counters.reserve(key, 1);
+
+                auto assembled =
+                    context.assembler.finalize(
+                        std::move(output.prepared),
+                        counter
+                    );
+
+                const auto destination =
+                    context.router.route(assembled);
+
+                if (context.retire_by_pcr) {
+
+                    const auto [it, inserted] =
+                        pcr_by_partition.emplace(
+                            destination.identity,
+                            identifier
+                        );
+
+                    if (
+                        !inserted
+                        && it->second != identifier
+                    ) {
+
+                        throw std::runtime_error(
+                            "Multiple PCR identities map "
+                            "to one partition"
+                        );
+                    }
+                }
+
+                ++context.cell_counts[
+                    assembled.barcode_identity
+                ];
+
+                auto cell_identity =
+                    assembled.barcode_identity;
+
+                if (multimode) {
+
+                    cell_identity.insert(
+                        cell_identity.begin(),
+                        context.name
+                    );
+                }
+
+                ++cell_counts[cell_identity];
+
+                if (context.sample_counts_enabled) {
+
+                    ++context.sample_counts[
+                        assembled.sample
+                    ];
+                }
+
+                if (context.tier_counts_enabled) {
+
+                    for (
+                        auto first =
+                            assembled.tier_samples.begin();
+                        first != assembled.tier_samples.end();
+                        ++first
+                    ) {
+
+                        ++context.tier_counts
+                            .at(first->first)
+                            .at(first->second);
+
+                        for (
+                            auto second = std::next(first);
+                            second != assembled.tier_samples.end();
+                            ++second
+                        ) {
+
+                            ++context.tier_pair_counts
+                                .at({
+                                    first->first,
+                                    second->first
+                                })[{
+                                    first->second,
+                                    second->second
+                                }];
+                        }
+                    }
+                }
+
+                assembly_seconds +=
+                    elapsed(assembly_start);
+
+                const auto write_start =
+                    Clock::now();
+
+                partitions.write(
+                    destination,
+                    assembled.bundle
+                );
+
+                writing_seconds +=
+                    elapsed(write_start);
+
+                ++emitted;
+
+                ++slice_emitted;
+
+                const auto records =
+                    assembled.bundle.second
+                    ? std::uint64_t{2}
+                    : std::uint64_t{1};
+
+                written_records_total += records;
+
+                context.written_records += records;
+
+                const auto bases =
+                    assembled.bundle.first.sequence.size()
+                    + (
+                        assembled.bundle.second
+                        ? assembled.bundle.second
+                            ->sequence.size()
+                        : 0
+                    );
+
+                retained_bases += bases;
+
+                context.retained_bases += bases;
+
+                slice_bases += bases;
+            }
+
+            if (slice_emitted) {
+
+                add_count(
+                    stats,
+                    "emitted_bundles",
+                    slice_emitted
+                );
+            }
+
+            add_count(
+                stats,
+                "retained_bases",
+                slice_bases
+            );
+
+            // Preserve lifecycle progress reporting
+            // without a per-record coordinator check.
+
+            if (
+                notify_progress
+                && Clock::now() - last_progress
+                    >= progress_interval
+            ) {
+
+                const double rate =
+                    physical
+                    ? 100.0 * assigned / physical
+                    : 0.0;
+
+                unidex::notify_slack(
+                    resolved.installation_root,
+                    config,
+                    "progress",
+                    "*UniDex progress: "
+                    + resolved.name + "*"
+                    + "\nProcessed molecules: "
+                    + std::to_string(physical)
+                    + "\nAssigned molecules: "
+                    + std::to_string(assigned)
+                    + "\nAssignment percentage: "
+                    + std::to_string(rate)
+                    + "\nEmitted molecules: "
+                    + std::to_string(emitted)
+                );
+
+                last_progress = Clock::now();
+            }
+        }
+
+    } else {
+
     while (!limit || physical < limit) {
+
 
         if (batch_cursor == batch.size()) {
 
@@ -2289,6 +2959,8 @@ Json execute_serial(
                 << " assigned\n";
         }
     }
+
+    } // ordered execution
 
     // When all manifest groups have been traversed,
     // the remaining partitions can be retired.
