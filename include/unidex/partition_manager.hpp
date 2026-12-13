@@ -2,6 +2,7 @@
 
 #include "unidex/partition_writer.hpp"
 #include "unidex/fastq_fragment_bundle.hpp"
+#include "unidex/p08_fragment_io.hpp"
 #include "unidex/molecular_spool.hpp"
 
 #include <filesystem>
@@ -86,7 +87,11 @@ public:
 
     void finalize();
 
-    void validate_outputs();
+    void begin_parallel_fragment_output(std::size_t writers);
+    P08FastqRange reserve_fastq_fragment(
+        const PartitionDestination& destination,
+        const EncodedFastqBundle& fragment);
+    void validate_outputs(std::size_t workers = 1);
 
     void publish();
 
@@ -126,6 +131,8 @@ private:
         // compression stream or physical writer.
 
         bool fragment_output = false;
+        std::array<std::uint64_t,2> parallel_offsets{};
+        std::vector<P08FastqRange> parallel_ranges;
 
         bool writer_closed = false;
 
@@ -164,6 +171,7 @@ private:
     PublicationBackend publication_backend_ =
         PublicationBackend::NativeNoReplace;
 
+    std::size_t parallel_fragment_writers_ = 0;
     bool validated_ = false;
 
     bool published_ = false;

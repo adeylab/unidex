@@ -436,7 +436,7 @@ void PartitionManager::write(
     const OutputBundle& bundle
 )
 {
-    if (finalized_ || failed_) {
+    if (finalized_ || failed_ || parallel_fragment_writers_) {
 
         throw std::logic_error(
             "Partition manager is not writable"
@@ -628,7 +628,7 @@ void PartitionManager::write_fastq_fragment(
     const EncodedFastqBundle& fragment
 )
 {
-    if (finalized_ || failed_) {
+    if (finalized_ || failed_ || parallel_fragment_writers_) {
 
         throw std::logic_error(
             "Partition manager is not writable"
@@ -946,6 +946,225 @@ void PartitionManager::write_fastq_fragment(
     }
 }
 
+P08FastqRange PartitionManager::reserve_fastq_fragment(
+    const PartitionDestination& destination,
+    const EncodedFastqBundle& fragment
+)
+{
+    if (finalized_ || failed_ || !parallel_fragment_writers_ || spool_) {
+
+        throw std::logic_error(
+            "Partition manager is not writable"
+        );
+    }
+
+    try {
+        const auto& settings =
+            mode_options_.at(destination.mode);
+
+        if (
+            destination.format != settings.format
+            || destination.layout != settings.layout
+        ) {
+
+            throw std::invalid_argument(
+                "Partition output options mismatch"
+            );
+        }
+
+        for (const auto& path : destination.files) {
+
+            if (
+                path.parent_path()
+                != options_.output_directory
+            ) {
+
+                throw std::invalid_argument(
+                    "Output destination outside run directory"
+                );
+            }
+
+            if (
+                path.filename().string()
+                    .starts_with("_unidex_")
+            ) {
+
+                throw std::invalid_argument(
+                    "Reserved UniDex output filename"
+                );
+            }
+        }
+
+
+        validate_fastq_fragment_bundle(
+            fragment,
+            settings
+        );
+
+        // Fragment output bypasses molecular spooling.
+        // The fragment is already fully encoded.
+
+        const bool paired =
+            settings.layout == OutputLayout::PairedEnd;
+
+        const std::size_t required =
+            paired ? 2 : 1;
+
+        if (destination.files.size() != required) {
+
+            throw std::invalid_argument(
+                "FASTQ fragment destination file count mismatch"
+            );
+        }
+
+        if (required > options_.maximum_open_files) {
+
+            throw std::runtime_error(
+                "Insufficient output file budget"
+            );
+        }
+
+        registry_.register_destination(destination);
+
+        auto it = partitions_.find(
+            destination.identity
+        );
+
+        if (it == partitions_.end()) {
+
+            ActivePartition partition;
+
+            partition.destination = destination;
+
+            partition.fragment_output = true;
+
+            for (const auto& final : destination.files) {
+
+                partition.staged_paths.push_back(
+                    staging_ / final.filename()
+                );
+            }
+
+            // New fragment destinations must create
+            // their physical files exclusively.
+
+            for (const auto& path : partition.staged_paths) {
+
+                const int fd = ::open(
+                    path.c_str(),
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                    0666
+                );
+
+                if (fd < 0) {
+
+                    throw std::system_error(
+                        errno,
+                        std::generic_category(),
+                        "Cannot create FASTQ fragment output: "
+                        + path.string()
+                    );
+                }
+
+                ++open_files_;
+
+                if (open_files_ > peak_open_files_)
+                    peak_open_files_ = open_files_;
+
+                const int status = ::close(fd);
+
+                const int saved_errno = errno;
+
+                --open_files_;
+
+                if (status != 0) {
+
+                    throw std::system_error(
+                        saved_errno,
+                        std::generic_category(),
+                        "Cannot close FASTQ fragment output"
+                    );
+                }
+            }
+
+            it = partitions_.emplace(
+                destination.identity,
+                std::move(partition)
+            ).first;
+        }
+
+        auto& partition = it->second;
+
+        if (
+            partition.retired
+            || partition.writer_closed
+        ) {
+            throw std::logic_error(
+                "Cannot append to closed FASTQ partition"
+            );
+        }
+
+        if (!partition.fragment_output) {
+
+            throw std::logic_error(
+                "Cannot mix record and fragment output"
+            );
+        }
+
+        // Ensure counters can be updated before
+        // performing any physical writes.
+
+        const auto bundles = fragment.bundles();
+
+        const auto records = fragment.records();
+
+        if (
+            bundles >
+                std::numeric_limits<std::uint64_t>::max()
+                    - partition.bundles
+            || records >
+                std::numeric_limits<std::uint64_t>::max()
+                    - partition.records
+        ) {
+            throw std::overflow_error(
+                "FASTQ partition count overflow"
+            );
+        }
+
+        P08FastqRange result;
+        result.bundles = bundles;
+        auto reserve_file = [&](std::size_t i,const EncodedFastqFragment& encoded) {
+            auto& offset = partition.parallel_offsets[i];
+            p08_check_offset(offset, encoded.bytes.size());
+            P08FileRange range{partition.staged_paths.at(i), offset,
+                encoded.bytes.size(), encoded.uncompressed_bytes, encoded.compressed};
+            offset += range.bytes;
+            return range;
+        };
+        result.first = reserve_file(0,fragment.first);
+        if (fragment.second) result.second = reserve_file(1,*fragment.second);
+        partition.parallel_ranges.push_back(result);
+        partition.bundles += bundles;
+        partition.records += records;
+        return result;
+    } catch (...) {
+        failed_ = true;
+        throw;
+    }
+}
+
+void PartitionManager::begin_parallel_fragment_output(std::size_t writers)
+{
+    if (!writers || writers >= options_.maximum_open_files || finalized_ || failed_
+        || spool_ || !partitions_.empty() || open_files_ || parallel_fragment_writers_)
+        throw std::logic_error("Invalid parallel FASTQ writer initialization");
+    parallel_fragment_writers_ = writers;
+    // Conservative bound: at most one fd per writing worker and one
+    // coordinator file-creation fd. No other physical output path may run.
+    peak_open_files_ = std::max(peak_open_files_, writers + 1);
+}
+
+
 void PartitionManager::close_partition(
     const PartitionIdentity& identity,
     ActivePartition& partition
@@ -1196,56 +1415,59 @@ void PartitionManager::finalize()
 }
 
 
-void PartitionManager::validate_outputs()
+void PartitionManager::validate_outputs(std::size_t workers)
 {
-    if (!finalized_ || failed_ || published_) {
-
-        throw std::logic_error(
-            "Validate only finalized staged outputs"
-        );
-    }
-
+    if (!finalized_ || failed_ || published_)
+        throw std::logic_error("Validate only finalized staged outputs");
     validated_ = false;
-
     try {
-
+        std::vector<const P08FastqRange*> ranges;
         for (const auto& [key, partition] : partitions_) {
-
             (void)key;
-
-            const auto validation =
-                validate_physical_output(
-
-                    partition.staged_paths,
-
-                    partition.destination.format,
-
-                    partition.destination.layout,
-
-                    partition.bundles
-                );
-
-            if (
-                validation.records
-                != partition.records
-            ) {
-
-                throw std::runtime_error(
-                    "Independent output validation failed"
-                );
+            if (!parallel_fragment_writers_) {
+                const auto validation = validate_physical_output(partition.staged_paths,
+                    partition.destination.format, partition.destination.layout, partition.bundles);
+                if (validation.records != partition.records)
+                    throw std::runtime_error("Independent output validation failed");
+                continue;
+            }
+            const bool paired = partition.destination.layout == OutputLayout::PairedEnd;
+            if (!partition.fragment_output || partition.destination.format != OutputFormat::Fastq
+                || partition.staged_paths.size() != (paired ? 2u : 1u))
+                throw std::logic_error("Unexpected parallel FASTQ partition state");
+            std::array<std::uint64_t,2> offsets{};
+            std::uint64_t bundles=0, records=0;
+            for (const auto& range : partition.parallel_ranges) {
+                if (!range.bundles || bool(range.second)!=paired)
+                    throw std::logic_error("Invalid FASTQ range ledger");
+                auto check = [&](const P08FileRange& r,std::size_t i){
+                    if (r.path!=partition.staged_paths[i] || r.offset!=offsets[i] || !r.bytes || !r.text_bytes)
+                        throw std::runtime_error("FASTQ range ledger gap or overlap");
+                    p08_check_offset(r.offset,r.bytes);
+                    offsets[i]+=r.bytes;
+                };
+                check(range.first,0);
+                if (range.second) check(*range.second,1);
+                bundles+=range.bundles;
+                records+=range.bundles*(paired?2u:1u);
+                ranges.push_back(&range);
+            }
+            if (bundles!=partition.bundles || records!=partition.records || offsets!=partition.parallel_offsets)
+                throw std::runtime_error("FASTQ range ledger accounting mismatch");
+            for (std::size_t i=0;i<partition.staged_paths.size();++i) {
+                const auto& path=partition.staged_paths[i];
+                if (!fs::is_regular_file(path) || fs::is_symlink(path) || fs::file_size(path)!=offsets[i])
+                    throw std::runtime_error("Staged FASTQ physical file extent mismatch");
             }
         }
-
+        if (parallel_fragment_writers_)
+            p08_validate_ranges(ranges, std::max<std::size_t>(1,std::min(workers,options_.maximum_open_files)));
         validated_ = true;
-
     } catch (...) {
-
         failed_ = true;
-
         throw;
     }
 }
-
 
 void PartitionManager::publish()
 {

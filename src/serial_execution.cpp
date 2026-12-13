@@ -1877,6 +1877,9 @@ Json execute_serial(
         });
 
     P08ChunkStats p08_stats;
+    P08WriterStats p08_writer_stats;
+    std::size_t p08_writer_threads=0, p08_bgzf_codec_workers=0, p08_bgzf_io_reserve=0;
+    double p08_writer_drain_seconds=0;
     P08ChunkOptions p08_options;
     std::size_t p08_capped_groups = 0;
     std::uint64_t p08_fragments = 0, p08_fragment_bytes = 0,
@@ -2433,8 +2436,22 @@ Json execute_serial(
             p08_groups.size(),
             std::max<std::size_t>(1, available / (3 * p08_streams))
         );
-        p08_options.processing_workers =
-            available - p08_options.reader_teams * p08_streams;
+        const auto readers = p08_options.reader_teams * p08_streams;
+        // Dedicated physical writers, not extra application threads.
+        const auto remaining = available - readers;
+        p08_writer_threads = std::min({std::size_t{8}, total_threads/8,
+            (partition_options.maximum_open_files>1 ? partition_options.maximum_open_files-1 : 0), remaining-1});
+        // Low physical fan-in benefits from block-parallel BGZF inflation.
+        // HTSlib BGZF may create one I/O helper per attached handle; reserve
+        // that capacity even if a stream falls back to ordinary gzip.
+        if (manifest.format == "fastq" && readers <= 8
+            && remaining > p08_writer_threads + readers + 4) {
+            p08_bgzf_codec_workers = std::min<std::size_t>(8,
+                std::min(total_threads/8, remaining-p08_writer_threads-readers-2));
+            if (p08_bgzf_codec_workers) p08_bgzf_io_reserve=readers;
+        }
+        p08_options.processing_workers = remaining-p08_writer_threads
+            -p08_bgzf_codec_workers-p08_bgzf_io_reserve;
         p08_options.chunk_size = 32768;
         p08_options.input_pool_batches =
             2 * p08_options.processing_workers + 2 * p08_options.reader_teams;
@@ -2449,9 +2466,19 @@ Json execute_serial(
         p08_options.per_group_limit = max_records_per_group;
         p08_options.readers = reader_options;
         p08_options.readers.fastq.backend = FastqBackend::Automatic;
-        // BGZF uses serial block decoding independently in each dedicated
-        // stream reader. No hidden BGZF I/O helper threads are introduced.
-        // CRAM retains the existing separately budgeted shared codec pool.
+        if (p08_bgzf_codec_workers) {
+            auto* pool = hts_tpool_init(static_cast<int>(p08_bgzf_codec_workers));
+            if (!pool) throw std::runtime_error("Cannot allocate P08 BGZF pool");
+            p08_options.readers.fastq.codec_pool = std::shared_ptr<hts_tpool>(pool,hts_tpool_destroy);
+            p08_options.readers.fastq.codec_queue_size=16;
+        }
+        std::unique_ptr<P08BatchWriter> batch_writer;
+        if (p08_writer_threads) {
+            partitions.begin_parallel_fragment_output(p08_writer_threads);
+            const auto budget=std::max<std::size_t>(4ULL<<20,
+                std::min<std::size_t>(2ULL<<30,partition_options.buffer_memory_bytes/2));
+            batch_writer=std::make_unique<P08BatchWriter>(p08_writer_threads,budget,4ULL<<20);
+        }
 
         struct P08Buffer {
             PartitionDestination destination;
@@ -2734,7 +2761,7 @@ Json execute_serial(
 
             const auto write_start = Clock::now();
             std::uint64_t routed = 0, records = 0;
-            for (const auto& fragment : result.fragments) {
+            for (auto& fragment : result.fragments) {
                 const auto& context = *contexts.at(fragment.mode_index);
                 if (context.retire_by_pcr) {
                     const auto identifier = expected_rg(manifest.groups.at(slice.group_index));
@@ -2743,13 +2770,16 @@ Json execute_serial(
                     if (!inserted && it->second != identifier)
                         throw std::runtime_error("Multiple PCR identities map to one partition");
                 }
-                partitions.write_fastq_fragment(fragment.destination, fragment.data);
                 routed += fragment.data.bundles();
                 records += fragment.data.records();
                 ++p08_fragments;
                 p08_fragment_bytes += fragment.data.bytes();
                 p08_fragment_text_bytes += fragment.data.first.uncompressed_bytes
                     + (fragment.data.second ? fragment.data.second->uncompressed_bytes : 0);
+                if (batch_writer) {
+                    auto range=partitions.reserve_fastq_fragment(fragment.destination,fragment.data);
+                    batch_writer->append(std::move(range),std::move(fragment.data));
+                } else partitions.write_fastq_fragment(fragment.destination,fragment.data);
             }
             if (routed != result.bundles || records != result.records)
                 throw std::logic_error("Persistent fragment output accounting mismatch");
@@ -2776,6 +2806,16 @@ Json execute_serial(
                   << codec_workers << " codec workers, one coordinator; "
                   << p08_options.chunk_size << " bundles/chunk\n";
         p08_stats = run_p08_chunks<P08Result>(p08_groups, p08_options, process, consume);
+        // Readers are joined. Release the BGZF pool before later validation.
+        p08_options.readers.fastq.codec_pool.reset();
+        if (batch_writer) {
+            const auto drain_start=Clock::now();
+            p08_writer_stats=batch_writer->finish();
+            p08_writer_drain_seconds=elapsed(drain_start);
+            writing_seconds+=p08_writer_drain_seconds;
+            if (p08_writer_stats.fragments!=p08_fragments || p08_writer_stats.bytes!=p08_fragment_bytes)
+                throw std::logic_error("Parallel output write completion mismatch");
+        }
 
         // No processing worker remains alive. Merge complete worker-local
         // QC and cell counts exactly once, with original mode scoping.
@@ -4360,7 +4400,11 @@ Json execute_serial(
 
     const auto validation_start = Clock::now();
 
-    partitions.validate_outputs();
+    // P08 direct fragment output uses independent positional rereads of
+    // every staged member. The CRAM codec pool still exists until run exit.
+    const auto p08_validation_workers = p08_enabled && p08_writer_threads
+        ? std::min<std::size_t>({32, total_threads-codec_workers, partition_options.maximum_open_files}) : 1;
+    partitions.validate_outputs(p08_validation_workers);
 
     validation_seconds =
         elapsed(validation_start);
@@ -4942,8 +4986,13 @@ Json execute_serial(
         parallel["application_workers"] = p08_stats.processing_workers;
         parallel["codec_workers"] = codec_workers;
         parallel["coordinator_threads"] = 1;
+        parallel["writer_threads"] = p08_writer_threads;
+        parallel["bgzf_codec_workers"] = p08_bgzf_codec_workers;
+        parallel["bgzf_io_helper_thread_reservation"] = p08_bgzf_io_reserve;
+        parallel["validation_workers"] = p08_validation_workers;
         parallel["allocated_execution_threads"] = p08_stats.reader_threads
-            + p08_stats.processing_workers + codec_workers + 1;
+            + p08_stats.processing_workers + codec_workers + p08_writer_threads
+            + p08_bgzf_codec_workers + p08_bgzf_io_reserve + 1;
         if (parallel["allocated_execution_threads"].get<std::size_t>() != total_threads)
             throw std::logic_error("Persistent execution thread budget mismatch");
         parallel["physical_batch_capacity"] = p08_options.chunk_size;
@@ -4976,7 +5025,10 @@ Json execute_serial(
             for (const auto& context : contexts)
                 report["modes"][context->name]["retirement_policy"] = "finalize_only";
         report["fastq_emission"] = {
-            {"strategy", "worker_local_chunk_fragments"},
+            {"strategy", p08_writer_threads ? "parallel_positional_batched_fragments" : "worker_local_chunk_fragments"},
+            {"physical_write_batches", p08_writer_stats.batches},
+            {"peak_buffered_encoded_bytes", p08_writer_stats.peak_buffered_bytes},
+            {"peak_write_queue_batches", p08_writer_stats.peak_queue},
             {"bundles_accepted", emitted},
             {"bundles_written", emitted},
             {"records_written", written_records_total},
@@ -4997,6 +5049,8 @@ Json execute_serial(
         timing["p08_counter_formatting_cpu_seconds"] = p08_output_cpu;
         timing["p08_encoding_cpu_seconds"] = p08_encoding_cpu;
         timing["p08_final_reduction_cpu_seconds"] = p08_final_reduction_cpu;
+        timing["p08_writer_cpu_seconds"] = p08_writer_stats.worker_cpu;
+        timing["p08_writer_drain_seconds"] = p08_writer_drain_seconds;
         timing["output_coordinator_reduction_seconds"] = relaxed_output_reduction_seconds;
     }
 
