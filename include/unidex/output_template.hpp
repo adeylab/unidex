@@ -4,6 +4,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace unidex {
@@ -117,6 +118,19 @@ public:
             }
         }
 
+        return result;
+    }
+
+    template<class Lookup>
+    std::string render_lookup(Lookup&& lookup) const
+    {
+        std::string result;
+        for (const auto& token : tokens_) {
+            if (token.placeholder)
+                result.append(lookup(std::string_view(token.value)));
+            else
+                result.append(token.value);
+        }
         return result;
     }
 

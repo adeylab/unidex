@@ -5,6 +5,7 @@
 #include <htslib/thread_pool.h>
 
 #include <fstream>
+#include <string_view>
 #include <vector>
 
 #include <algorithm>
@@ -494,7 +495,7 @@ bool FastqReader::next(
     }
 
     const auto header_body =
-        header.substr(1);
+        std::string_view(header).substr(1);
 
     const auto split =
         header_body.find_first_of(" \t");
@@ -515,10 +516,10 @@ bool FastqReader::next(
     if (separator.size() > 1) {
 
         auto plus_body =
-            separator.substr(1);
+            std::string_view(separator).substr(1);
 
         if (plus_body.starts_with('@')) {
-            plus_body.erase(0, 1);
+            plus_body.remove_prefix(1);
         }
 
         const auto plus_split =
@@ -559,23 +560,21 @@ bool FastqReader::next(
     // Preserve standard nucleotide ambiguity symbols.
     // Barcode matching will define its own policy.
 
-    constexpr const char* valid_bases =
-        "ACGTNMRWSYKVHDB";
+    // The accepted FASTQ alphabet is ASCII. One table operation
+    // normalizes and validates each nucleotide, including IUPAC ambiguity.
+    static constexpr auto nucleotide_table = [] {
+        std::array<unsigned char, 256> table{};
+        for (unsigned char c : std::string_view("ACGTNMRWSYKVHDB")) {
+            table[c] = c;
+            table[c + ('a' - 'A')] = c;
+        }
+        return table;
+    }();
 
     for (char& base : sequence) {
-
-        base = static_cast<char>(
-            std::toupper(
-                static_cast<unsigned char>(base)
-            )
-        );
-
-        if (!std::strchr(valid_bases, base)) {
-
-            impl_->fail(
-                "Invalid FASTQ nucleotide"
-            );
-        }
+        const auto normalized = nucleotide_table[static_cast<unsigned char>(base)];
+        if (!normalized) impl_->fail("Invalid FASTQ nucleotide");
+        base = static_cast<char>(normalized);
     }
 
     output.sequence.swap(sequence);

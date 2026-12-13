@@ -691,21 +691,16 @@ AssembledOutput OutputAssembler::finalize(
 
     assembled.counter = counter;
 
-    auto name =
-        name_template_->render({
-
-            {"barcodes", prepared.formatted_barcodes},
-
-            {"counter",
-                std::to_string(assembled.counter)},
-
-            {"original_name", prepared.original_name},
-
-            {"mode", mode_},
-
-            {"run", run_},
-
-            {"sample", assembled.sample}
+    const auto counter_text = std::to_string(assembled.counter);
+    auto name = name_template_->render_lookup(
+        [&](std::string_view key) -> std::string_view {
+            if (key == "barcodes") return prepared.formatted_barcodes;
+            if (key == "counter") return counter_text;
+            if (key == "original_name") return prepared.original_name;
+            if (key == "mode") return mode_;
+            if (key == "run") return run_;
+            if (key == "sample") return assembled.sample;
+            throw std::logic_error("Unknown compiled output name placeholder");
         });
 
     for (const auto& role : annotation_roles_) {

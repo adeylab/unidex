@@ -2,6 +2,9 @@
 #include "unidex/barcode_assessment.hpp"
 #include "unidex/ordered_pipeline.hpp"
 #include "unidex/relaxed_batch_pipeline.hpp"
+#include "unidex/persistent_chunk_pipeline.hpp"
+#include "unidex/p08_counter_bank.hpp"
+#include "unidex/fastq_format.hpp"
 #include <htslib/thread_pool.h>
 #include "unidex/parallel_fastq_emitter.hpp"
 #include "unidex/qc_collector.hpp"
@@ -1839,7 +1842,407 @@ Json execute_serial(
     > relaxed_pipeline;
 
 
-    if (relaxed_order) {
+
+    // Development P08 engine: direct FASTQ output, relaxed order,
+    // no manifest-global prefix cap. All other configurations retain
+    // the qualified P07 implementation. A run never mixes engines.
+    std::vector<std::vector<InputStreamSpec>> p08_groups;
+    for (const auto& group : manifest.groups)
+        p08_groups.push_back(group.stream_specs());
+
+    bool p08_uniform_layout = !p08_groups.empty()
+        && !p08_groups.front().empty();
+    const auto p08_streams = p08_uniform_layout
+        ? p08_groups.front().size() : std::size_t{0};
+    if (p08_uniform_layout) {
+        for (const auto& group : p08_groups) {
+            if (group.size() != p08_streams) {
+                p08_uniform_layout = false;
+                break;
+            }
+            for (std::size_t i=0; i<group.size(); ++i)
+                if (group[i].name != p08_groups.front()[i].name
+                    || group[i].format != p08_groups.front()[i].format)
+                    p08_uniform_layout = false;
+        }
+    }
+    const bool p08_enabled =
+        relaxed_order && !limit && p08_uniform_layout
+        && total_threads >= 8
+        && total_threads > 1 + codec_workers + p08_streams
+        && partition_options.writer_strategy == WriterManagementStrategy::Direct
+        && partition_options.buffer_memory_bytes >= 256ULL * 1024 * 1024
+        && std::all_of(contexts.begin(), contexts.end(), [](const auto& c) {
+            return c->writer_options.format == OutputFormat::Fastq;
+        });
+
+    P08ChunkStats p08_stats;
+    P08ChunkOptions p08_options;
+    std::size_t p08_capped_groups = 0;
+    std::uint64_t p08_fragments = 0, p08_fragment_bytes = 0,
+        p08_fragment_text_bytes = 0;
+    double p08_molecular_cpu = 0, p08_output_cpu = 0,
+        p08_encoding_cpu = 0, p08_final_reduction_cpu = 0;
+
+    auto process_chunk =
+        [&](const SequencingBatch& source,
+            std::size_t begin,
+            std::size_t end,
+            RunInputQc* persistent_input_qc,
+            std::vector<ModeQc>* persistent_mode_qc,
+                std::vector<SliceOutput>* persistent_outputs) -> ProcessedSlice
+    {
+        ProcessedSlice slice;
+
+        slice.group_index =
+            source.position().input_group_index;
+
+        slice.physical = end - begin;
+
+        if (!persistent_input_qc) slice.input_qc.emplace(empty_input_qc);
+
+        slice.modes.reserve(contexts.size());
+
+        for (const auto& empty : empty_mode_qc) {
+
+            slice.modes.emplace_back(empty);
+        }
+
+        slice.overlap.assign(
+            contexts.size(),
+            std::vector<std::uint64_t>(
+                contexts.size(),
+                0
+            )
+        );
+
+        if (persistent_outputs) slice.outputs.swap(*persistent_outputs);
+        slice.outputs.reserve(end - begin);
+
+        const auto& group =
+            manifest.groups.at(
+                slice.group_index
+            );
+
+        const auto identifier =
+            ultima
+            ? expected_rg(group)
+            : std::string{};
+
+        // Reuse temporary vectors within this slice.
+
+        std::vector<AssayResult> results;
+
+        std::vector<std::size_t> matching;
+
+        results.reserve(contexts.size());
+
+        matching.reserve(contexts.size());
+
+        for (
+            std::size_t i = begin;
+            i < end;
+            ++i
+        ) {
+
+            const auto view = source.view(i);
+
+            (persistent_input_qc ? *persistent_input_qc : *slice.input_qc).observe(view);
+
+            // Preserve the original physical-input
+            // validation and exclusion order.
+
+            if (alignment_input) {
+
+                const auto* record =
+                    view.find(
+                        manifest.required_streams.front()
+                    );
+
+                if (!record) {
+
+                    throw std::runtime_error(
+                        "Missing physical alignment stream"
+                    );
+                }
+
+                const auto flags =
+                    record->alignment_flags;
+
+                if (flags & (0x100 | 0x800)) {
+
+                    ++slice.outcomes[
+                        "excluded_alignment"
+                    ];
+
+                    continue;
+                }
+
+                if (
+                    !(flags & 0x4)
+                    || (flags & 0x1)
+                    || (flags & 0x10)
+                ) {
+
+                    throw std::runtime_error(
+                        "Unsupported physical alignment flags "
+                        "in input group " + group.id
+                    );
+                }
+
+                if (
+                    ultima
+                    && (
+                        !record->read_group
+                        || *record->read_group
+                            != identifier
+                    )
+                ) {
+
+                    throw std::runtime_error(
+                        "Input-specific RG mismatch in "
+                        + group.id
+                    );
+                }
+            }
+
+            bool empty_sequence = false;
+
+            bool missing_qualities = false;
+
+            for (
+                std::size_t stream = 0;
+                stream < view.layout().size();
+                ++stream
+            ) {
+
+                const auto& record =
+                    view.record(stream);
+
+                empty_sequence |=
+                    record.sequence.empty();
+
+                missing_qualities |=
+                    !record.qualities;
+
+                if (
+                    record.qualities
+                    && record.sequence.size()
+                        != record.qualities->size()
+                ) {
+
+                    throw std::runtime_error(
+                        "Sequence/quality length mismatch in "
+                        + group.id
+                    );
+                }
+            }
+
+            if (empty_sequence) {
+
+                ++slice.outcomes["empty_sequence"];
+
+                continue;
+            }
+
+            if (missing_qualities) {
+
+                ++slice.outcomes["missing_qualities"];
+
+                continue;
+            }
+
+            // Molecular recognition operates directly
+            // on the immutable physical batch view.
+
+            results.clear();
+
+            matching.clear();
+
+            for (
+                std::size_t mode_index = 0;
+                mode_index < contexts.size();
+                ++mode_index
+            ) {
+
+                const auto& context =
+                    *contexts[mode_index];
+
+                auto& local =
+                    slice.modes[mode_index];
+
+                results.push_back(
+                    context.assay.process(view)
+                );
+
+                const auto& result =
+                    results.back();
+
+                ++local.outcomes[
+                    assay_status_name(result.status)
+                ];
+
+                (persistent_mode_qc ? persistent_mode_qc->at(mode_index) : local.qc).observe_evaluation(
+                    result
+                );
+
+                if (result.assigned()) {
+
+                    ++local.matched;
+
+                    matching.push_back(mode_index);
+                }
+            }
+
+            for (const auto a : matching) {
+
+                for (const auto b : matching) {
+
+                    ++slice.overlap[a][b];
+                }
+            }
+
+            if (matching.empty()) {
+
+                ++slice.matched_none;
+
+                ++slice.outcomes[
+                    multimode
+                    ? "no_matching_mode"
+                    : assay_status_name(
+                        results.front().status
+                    )
+                ];
+
+                continue;
+            }
+
+            if (matching.size() == 1) {
+
+                ++slice.matched_one;
+
+            } else {
+
+                ++slice.matched_multiple;
+            }
+
+            if (
+                assignment_policy == "unique"
+                && matching.size() > 1
+            ) {
+
+                ++slice.policy_rejected;
+
+                ++slice.outcomes[
+                    "ambiguous_mode"
+                ];
+
+                continue;
+            }
+
+            if (assignment_policy == "first") {
+
+                matching.resize(1);
+            }
+
+            ++slice.assigned;
+
+            ++slice.outcomes["assigned"];
+
+            for (const auto mode_index : matching) {
+
+                const auto& context =
+                    *contexts[mode_index];
+
+                const auto& result =
+                    results[mode_index];
+
+                auto& local =
+                    slice.modes[mode_index];
+
+                auto prepared =
+                    context.assembler.prepare(
+                        result
+                    );
+
+                const auto& assembled =
+                    prepared.assembled;
+
+                if (
+                    assembled.bundle.second.has_value()
+                    != (
+                        context.writer_options.layout
+                        == OutputLayout::PairedEnd
+                    )
+                ) {
+
+                    throw std::runtime_error(
+                        "Unexpected assembled output layout"
+                    );
+                }
+
+                if (
+                    context.retire_by_pcr
+                    && context.writer_options.format
+                        != OutputFormat::Fastq
+                    && (
+                        !assembled.bundle.first.read_group
+                        || *assembled.bundle.first.read_group
+                            != identifier
+                    )
+                ) {
+
+                    throw std::runtime_error(
+                        "Unexpected assembled output identity"
+                    );
+                }
+
+                // Preserve the input-specific PCR
+                // consistency check, independently
+                // of partition retirement policy.
+
+                if (context.retire_by_pcr) {
+
+                    const auto& pcr =
+                        result.barcodes.at("PCR");
+
+                    if (
+                        !pcr.metadata
+                        || pcr.matching_sequence
+                            != identifier
+                    ) {
+
+                        throw std::runtime_error(
+                            "Partition PCR metadata disagrees "
+                            "with physical input identity"
+                        );
+                    }
+                }
+
+                (persistent_mode_qc ? persistent_mode_qc->at(mode_index) : local.qc).observe_emission(
+                    result
+                );
+
+                ++local.emitted;
+
+                ++slice.counter_ranges[
+                    prepared.counter_key
+                ].remaining;
+
+                slice.outputs.push_back(
+                    SliceOutput{
+                        mode_index,
+                        std::move(prepared)
+                    }
+                );
+            }
+        }
+
+        return slice;
+    };
+
+
+    if (relaxed_order && !p08_enabled) {
 
         RelaxedBatchPipelineOptions options;
 
@@ -1900,359 +2303,10 @@ Json execute_serial(
 
 
         auto relaxed_processor =
-            [&](const SequencingBatch& source,
-                std::size_t begin,
-                std::size_t end) -> ProcessedSlice
-        {
-            ProcessedSlice slice;
-
-            slice.group_index =
-                source.position().input_group_index;
-
-            slice.physical = end - begin;
-
-            slice.input_qc.emplace(
-                empty_input_qc
-            );
-
-            slice.modes.reserve(contexts.size());
-
-            for (const auto& empty : empty_mode_qc) {
-
-                slice.modes.emplace_back(empty);
-            }
-
-            slice.overlap.assign(
-                contexts.size(),
-                std::vector<std::uint64_t>(
-                    contexts.size(),
-                    0
-                )
-            );
-
-            slice.outputs.reserve(end - begin);
-
-            const auto& group =
-                manifest.groups.at(
-                    slice.group_index
-                );
-
-            const auto identifier =
-                ultima
-                ? expected_rg(group)
-                : std::string{};
-
-            // Reuse temporary vectors within this slice.
-
-            std::vector<AssayResult> results;
-
-            std::vector<std::size_t> matching;
-
-            results.reserve(contexts.size());
-
-            matching.reserve(contexts.size());
-
-            for (
-                std::size_t i = begin;
-                i < end;
-                ++i
-            ) {
-
-                const auto view = source.view(i);
-
-                slice.input_qc->observe(view);
-
-                // Preserve the original physical-input
-                // validation and exclusion order.
-
-                if (alignment_input) {
-
-                    const auto* record =
-                        view.find(
-                            manifest.required_streams.front()
-                        );
-
-                    if (!record) {
-
-                        throw std::runtime_error(
-                            "Missing physical alignment stream"
-                        );
-                    }
-
-                    const auto flags =
-                        record->alignment_flags;
-
-                    if (flags & (0x100 | 0x800)) {
-
-                        ++slice.outcomes[
-                            "excluded_alignment"
-                        ];
-
-                        continue;
-                    }
-
-                    if (
-                        !(flags & 0x4)
-                        || (flags & 0x1)
-                        || (flags & 0x10)
-                    ) {
-
-                        throw std::runtime_error(
-                            "Unsupported physical alignment flags "
-                            "in input group " + group.id
-                        );
-                    }
-
-                    if (
-                        ultima
-                        && (
-                            !record->read_group
-                            || *record->read_group
-                                != identifier
-                        )
-                    ) {
-
-                        throw std::runtime_error(
-                            "Input-specific RG mismatch in "
-                            + group.id
-                        );
-                    }
-                }
-
-                bool empty_sequence = false;
-
-                bool missing_qualities = false;
-
-                for (
-                    std::size_t stream = 0;
-                    stream < view.layout().size();
-                    ++stream
-                ) {
-
-                    const auto& record =
-                        view.record(stream);
-
-                    empty_sequence |=
-                        record.sequence.empty();
-
-                    missing_qualities |=
-                        !record.qualities;
-
-                    if (
-                        record.qualities
-                        && record.sequence.size()
-                            != record.qualities->size()
-                    ) {
-
-                        throw std::runtime_error(
-                            "Sequence/quality length mismatch in "
-                            + group.id
-                        );
-                    }
-                }
-
-                if (empty_sequence) {
-
-                    ++slice.outcomes["empty_sequence"];
-
-                    continue;
-                }
-
-                if (missing_qualities) {
-
-                    ++slice.outcomes["missing_qualities"];
-
-                    continue;
-                }
-
-                // Molecular recognition operates directly
-                // on the immutable physical batch view.
-
-                results.clear();
-
-                matching.clear();
-
-                for (
-                    std::size_t mode_index = 0;
-                    mode_index < contexts.size();
-                    ++mode_index
-                ) {
-
-                    const auto& context =
-                        *contexts[mode_index];
-
-                    auto& local =
-                        slice.modes[mode_index];
-
-                    results.push_back(
-                        context.assay.process(view)
-                    );
-
-                    const auto& result =
-                        results.back();
-
-                    ++local.outcomes[
-                        assay_status_name(result.status)
-                    ];
-
-                    local.qc.observe_evaluation(
-                        result
-                    );
-
-                    if (result.assigned()) {
-
-                        ++local.matched;
-
-                        matching.push_back(mode_index);
-                    }
-                }
-
-                for (const auto a : matching) {
-
-                    for (const auto b : matching) {
-
-                        ++slice.overlap[a][b];
-                    }
-                }
-
-                if (matching.empty()) {
-
-                    ++slice.matched_none;
-
-                    ++slice.outcomes[
-                        multimode
-                        ? "no_matching_mode"
-                        : assay_status_name(
-                            results.front().status
-                        )
-                    ];
-
-                    continue;
-                }
-
-                if (matching.size() == 1) {
-
-                    ++slice.matched_one;
-
-                } else {
-
-                    ++slice.matched_multiple;
-                }
-
-                if (
-                    assignment_policy == "unique"
-                    && matching.size() > 1
-                ) {
-
-                    ++slice.policy_rejected;
-
-                    ++slice.outcomes[
-                        "ambiguous_mode"
-                    ];
-
-                    continue;
-                }
-
-                if (assignment_policy == "first") {
-
-                    matching.resize(1);
-                }
-
-                ++slice.assigned;
-
-                ++slice.outcomes["assigned"];
-
-                for (const auto mode_index : matching) {
-
-                    const auto& context =
-                        *contexts[mode_index];
-
-                    const auto& result =
-                        results[mode_index];
-
-                    auto& local =
-                        slice.modes[mode_index];
-
-                    auto prepared =
-                        context.assembler.prepare(
-                            result
-                        );
-
-                    const auto& assembled =
-                        prepared.assembled;
-
-                    if (
-                        assembled.bundle.second.has_value()
-                        != (
-                            context.writer_options.layout
-                            == OutputLayout::PairedEnd
-                        )
-                    ) {
-
-                        throw std::runtime_error(
-                            "Unexpected assembled output layout"
-                        );
-                    }
-
-                    if (
-                        context.retire_by_pcr
-                        && context.writer_options.format
-                            != OutputFormat::Fastq
-                        && (
-                            !assembled.bundle.first.read_group
-                            || *assembled.bundle.first.read_group
-                                != identifier
-                        )
-                    ) {
-
-                        throw std::runtime_error(
-                            "Unexpected assembled output identity"
-                        );
-                    }
-
-                    // Preserve the input-specific PCR
-                    // consistency check, independently
-                    // of partition retirement policy.
-
-                    if (context.retire_by_pcr) {
-
-                        const auto& pcr =
-                            result.barcodes.at("PCR");
-
-                        if (
-                            !pcr.metadata
-                            || pcr.matching_sequence
-                                != identifier
-                        ) {
-
-                            throw std::runtime_error(
-                                "Partition PCR metadata disagrees "
-                                "with physical input identity"
-                            );
-                        }
-                    }
-
-                    local.qc.observe_emission(
-                        result
-                    );
-
-                    ++local.emitted;
-
-                    ++slice.counter_ranges[
-                        prepared.counter_key
-                    ].remaining;
-
-                    slice.outputs.push_back(
-                        SliceOutput{
-                            mode_index,
-                            std::move(prepared)
-                        }
-                    );
-                }
-            }
-
-            return slice;
-        };
+            [&](const SequencingBatch& source, std::size_t begin,
+                std::size_t end) -> ProcessedSlice {
+                return process_chunk(source, begin, end, nullptr, nullptr, nullptr);
+            };
 
         relaxed_pipeline =
             std::make_unique<
@@ -2369,7 +2423,418 @@ Json execute_serial(
     auto last_progress = Clock::now();
 
 
-    if (relaxed_pipeline) {
+
+    if (p08_enabled) {
+        // A whole chunk stays on one processing worker from recognition
+        // through QC, counter reservation, formatting and compression.
+        // Independent input teams read all streams concurrently.
+        const auto available = total_threads - 1 - codec_workers;
+        p08_options.reader_teams = std::min<std::size_t>(
+            p08_groups.size(),
+            std::max<std::size_t>(1, available / (3 * p08_streams))
+        );
+        p08_options.processing_workers =
+            available - p08_options.reader_teams * p08_streams;
+        p08_options.chunk_size = 32768;
+        p08_options.input_pool_batches =
+            2 * p08_options.processing_workers + 2 * p08_options.reader_teams;
+        if (max_records_per_group) {
+            const auto chunks_per_group = 1 + (max_records_per_group - 1) / p08_options.chunk_size;
+            if (chunks_per_group < p08_options.input_pool_batches / p08_groups.size())
+                p08_options.input_pool_batches = std::max<std::size_t>(
+                    p08_options.reader_teams,
+                    static_cast<std::size_t>(chunks_per_group) * p08_groups.size());
+        }
+        p08_options.result_queue_batches = p08_options.processing_workers;
+        p08_options.per_group_limit = max_records_per_group;
+        p08_options.readers = reader_options;
+        p08_options.readers.fastq.backend = FastqBackend::Automatic;
+        // BGZF uses serial block decoding independently in each dedicated
+        // stream reader. No hidden BGZF I/O helper threads are introduced.
+        // CRAM retains the existing separately budgeted shared codec pool.
+
+        struct P08Buffer {
+            PartitionDestination destination;
+            std::map<std::string, std::string> partition_values;
+            std::string first, second;
+            std::uint64_t bundles = 0;
+        };
+        struct P08WorkerCounts {
+            std::unordered_map<BarcodeCombinationKey, std::uint64_t, P08KeyHash> cell_counts;
+            std::map<std::string, std::uint64_t> sample_counts;
+            std::map<std::string, std::map<std::string, std::uint64_t>> tier_counts;
+            std::map<ModeContext::LabelPair, std::map<ModeContext::LabelPair, std::uint64_t>> tier_pair_counts;
+            std::uint64_t records = 0, bases = 0;
+        };
+        struct P08Worker {
+            RunInputQc input_qc;
+            std::vector<ModeQc> mode_qc;
+            std::vector<P08WorkerCounts> counts;
+            std::vector<std::map<PartitionIdentity, P08Buffer>> buffers;
+            std::vector<std::unique_ptr<FastqFragmentEncoder>> encoders;
+            std::vector<SliceOutput> prepared_scratch;
+            double molecular_cpu = 0, output_cpu = 0, encoding_cpu = 0;
+            P08Worker(const RunInputQc& input, const std::vector<ModeQc>& modes)
+                : input_qc(input), mode_qc(modes), counts(modes.size()),
+                  buffers(modes.size()), encoders(modes.size()) {}
+            P08Worker(P08Worker&&) noexcept = default;
+            P08Worker(const P08Worker&) = delete;
+        };
+        struct P08Fragment {
+            PartitionDestination destination;
+            std::size_t mode_index;
+            EncodedFastqBundle data;
+        };
+        struct P08Result {
+            ProcessedSlice slice;
+            std::vector<P08Fragment> fragments;
+            std::uint64_t bundles = 0, records = 0, bases = 0;
+            std::uint64_t counter_keys = 0, counters = 0;
+        };
+
+        std::vector<P08Worker> states;
+        states.reserve(p08_options.processing_workers);
+        for (std::size_t i=0; i<p08_options.processing_workers; ++i)
+            states.emplace_back(empty_input_qc, empty_mode_qc);
+        P08CounterBank bank;
+        const auto cache_budget = std::max<std::size_t>(
+            16ULL * 1024 * 1024,
+            partition_options.buffer_memory_bytes / p08_options.processing_workers
+        );
+
+        auto process = [&](std::size_t worker, const SequencingBatch& source) {
+            auto& state = states.at(worker);
+            P08Result result;
+            auto cpu_start = p08_thread_cpu_seconds();
+            result.slice = process_chunk(source, 0, source.size(),
+                &state.input_qc, &state.mode_qc, &state.prepared_scratch);
+            state.molecular_cpu += p08_thread_cpu_seconds() - cpu_start;
+            cpu_start = p08_thread_cpu_seconds();
+            auto& slice = result.slice;
+            for (auto& [key, range] : slice.counter_ranges) {
+                range.next = bank.reserve(key, range.remaining);
+                ++result.counter_keys;
+                result.counters += range.remaining;
+            }
+            for (auto& output : slice.outputs) {
+                const auto mi = output.mode_index;
+                const auto& context = *contexts.at(mi);
+                auto& local = state.counts.at(mi);
+                auto& range = slice.counter_ranges.at(output.prepared.counter_key);
+                if (!range.remaining || !range.next)
+                    throw std::logic_error("Output counter range exhausted");
+                const auto counter = range.next;
+                if (--range.remaining) ++range.next;
+                auto assembled = context.assembler.finalize(std::move(output.prepared), counter);
+
+                ++result.bundles;
+                const std::uint64_t nrecords = assembled.bundle.second ? 2 : 1;
+                const auto nbases = assembled.bundle.first.sequence.size()
+                    + (assembled.bundle.second ? assembled.bundle.second->sequence.size() : 0);
+                result.records += nrecords;
+                result.bases += nbases;
+                local.records += nrecords;
+                local.bases += nbases;
+                ++local.cell_counts[assembled.barcode_identity];
+                if (context.sample_counts_enabled)
+                    ++local.sample_counts[assembled.sample];
+                if (context.tier_counts_enabled) {
+                    for (auto first=assembled.tier_samples.begin();
+                         first!=assembled.tier_samples.end(); ++first) {
+                        ++local.tier_counts[first->first][first->second];
+                        for (auto second=std::next(first); second!=assembled.tier_samples.end(); ++second)
+                            ++local.tier_pair_counts[{first->first, second->first}]
+                                [{first->second, second->second}];
+                    }
+                }
+
+                // Cache routing by the complete corrected partition key.
+                // Display values may differ even for the same key; re-run
+                // routing in that case and reject inconsistent file paths.
+                // The transactional manager still checks global collisions.
+                auto& buffers = state.buffers.at(mi);
+                auto [it, inserted] = buffers.try_emplace(assembled.partition_key);
+                auto& buffer = it->second;
+                if (inserted) {
+                    buffer.destination = context.router.route(assembled);
+                    buffer.partition_values = assembled.partition_values;
+                } else if (buffer.partition_values != assembled.partition_values) {
+                    const auto observed = context.router.route(assembled);
+                    if (observed.identity != buffer.destination.identity
+                        || observed.files != buffer.destination.files
+                        || observed.layout != buffer.destination.layout
+                        || observed.format != buffer.destination.format
+                        || observed.mode != buffer.destination.mode)
+                        throw std::runtime_error("Inconsistent cached output destination");
+                }
+                if (buffer.destination.format != OutputFormat::Fastq
+                    || (buffer.destination.layout == OutputLayout::PairedEnd)
+                        != assembled.bundle.second.has_value())
+                    throw std::logic_error("Persistent FASTQ layout mismatch");
+                append_fastq_record(buffer.first, assembled.bundle.first,
+                    context.writer_options.fastq.missing_quality_fill);
+                if (assembled.bundle.second)
+                    append_fastq_record(buffer.second, *assembled.bundle.second,
+                        context.writer_options.fastq.missing_quality_fill);
+                ++buffer.bundles;
+            }
+            for (const auto& [key, range] : slice.counter_ranges) {
+                (void)key;
+                if (range.remaining)
+                    throw std::logic_error("Unused persistent output counters");
+            }
+            if (result.counters != result.bundles)
+                throw std::logic_error("Persistent output counter count mismatch");
+
+            // Destroy intermediate molecular output objects before encoding;
+            // only byte buffers and accounting are carried beyond this point.
+            slice.outputs.clear();
+            slice.outputs.swap(state.prepared_scratch);
+            slice.counter_ranges.clear();
+            state.output_cpu += p08_thread_cpu_seconds()-cpu_start;
+            cpu_start = p08_thread_cpu_seconds();
+
+            std::size_t retained_capacity = 0, retained_destinations = 0;
+            for (std::size_t mi=0; mi<contexts.size(); ++mi) {
+                const auto& options = contexts[mi]->writer_options;
+                auto& buffers = state.buffers[mi];
+                auto& encoder = state.encoders[mi];
+                for (auto& [key, buffer] : buffers) {
+                    (void)key;
+                    if (buffer.bundles) {
+                        if (!encoder)
+                            encoder = std::make_unique<FastqFragmentEncoder>(options.fastq);
+                        EncodedFastqBundle encoded;
+                        encoded.first = encoder->encode(buffer.first, buffer.bundles);
+                        if (options.layout == OutputLayout::PairedEnd)
+                            encoded.second = encoder->encode(buffer.second, buffer.bundles);
+                        validate_fastq_fragment_bundle(encoded, options);
+                        result.fragments.push_back(P08Fragment{
+                            buffer.destination, mi, std::move(encoded)});
+                        buffer.first.clear();
+                        buffer.second.clear();
+                        buffer.bundles = 0;
+                    }
+                    retained_capacity += buffer.first.capacity() + buffer.second.capacity();
+                    ++retained_destinations;
+                }
+            }
+            // Keep useful byte-buffer allocations; do not allow a long run
+            // with a changing high-cardinality partition population to
+            // retain every historical destination in every worker.
+            if (retained_capacity > cache_budget || retained_destinations > 4096)
+                for (auto& buffers : state.buffers) buffers.clear();
+
+            state.encoding_cpu += p08_thread_cpu_seconds()-cpu_start;
+            return result;
+        };
+
+        auto consume = [&](P08Result result) {
+            auto& slice = result.slice;
+            const auto reduce_start = Clock::now();
+            ++batches_processed;
+
+            peak_batch_bundles =
+                std::max<std::size_t>(
+                    peak_batch_bundles,
+                    slice.physical
+                );
+
+            physical += slice.physical;
+
+            assigned += slice.assigned;
+
+            matched_none += slice.matched_none;
+
+            matched_one += slice.matched_one;
+
+            matched_multiple += slice.matched_multiple;
+
+            policy_rejected += slice.policy_rejected;
+
+            auto& stats =
+                group_statistics.at(
+                    slice.group_index
+                );
+
+            auto add_count =
+                [](Json& doc,
+                    const std::string& key,
+                    std::uint64_t value) {
+
+                    doc[key] =
+                        doc.value(
+                            key,
+                            std::uint64_t{0}
+                        ) + value;
+                };
+
+            add_count(
+                stats,
+                "physical_records",
+                slice.physical
+            );
+
+            add_count(
+                stats,
+                "assigned",
+                slice.assigned
+            );
+
+            for (const auto& [status, count] :
+                slice.outcomes) {
+
+                outcomes[status] += count;
+
+                add_count(
+                    stats["outcomes"],
+                    status,
+                    count
+                );
+            }
+
+            for (
+                std::size_t i = 0;
+                i < contexts.size();
+                ++i
+            ) {
+
+                auto& context =
+                    *contexts[i];
+
+                const auto& local =
+                    slice.modes[i];
+
+                context.matched += local.matched;
+
+                context.emitted += local.emitted;
+
+                for (const auto& [status, count] :
+                    local.outcomes) {
+
+                    context.outcomes[status] += count;
+                }
+
+                for (
+                    std::size_t j = 0;
+                    j < contexts.size();
+                    ++j
+                ) {
+
+                    overlap[i][j] +=
+                        slice.overlap[i][j];
+                }
+            }
+
+
+
+            relaxed_reserved_counters += result.counters;
+            relaxed_counter_reservations += result.counter_keys;
+            relaxed_output_reduction_seconds += elapsed(reduce_start);
+
+            const auto write_start = Clock::now();
+            std::uint64_t routed = 0, records = 0;
+            for (const auto& fragment : result.fragments) {
+                const auto& context = *contexts.at(fragment.mode_index);
+                if (context.retire_by_pcr) {
+                    const auto identifier = expected_rg(manifest.groups.at(slice.group_index));
+                    const auto [it, inserted] = pcr_by_partition.emplace(
+                        fragment.destination.identity, identifier);
+                    if (!inserted && it->second != identifier)
+                        throw std::runtime_error("Multiple PCR identities map to one partition");
+                }
+                partitions.write_fastq_fragment(fragment.destination, fragment.data);
+                routed += fragment.data.bundles();
+                records += fragment.data.records();
+                ++p08_fragments;
+                p08_fragment_bytes += fragment.data.bytes();
+                p08_fragment_text_bytes += fragment.data.first.uncompressed_bytes
+                    + (fragment.data.second ? fragment.data.second->uncompressed_bytes : 0);
+            }
+            if (routed != result.bundles || records != result.records)
+                throw std::logic_error("Persistent fragment output accounting mismatch");
+            writing_seconds += elapsed(write_start);
+            emitted += routed;
+            written_records_total += records;
+            retained_bases += result.bases;
+            if (routed) add_count(stats, "emitted_bundles", routed);
+            add_count(stats, "retained_bases", result.bases);
+
+            if (notify_progress && Clock::now()-last_progress >= progress_interval) {
+                unidex::notify_slack(resolved.installation_root, config, "progress",
+                    "*UniDex progress: " + resolved.name + "*"
+                    + "\nProcessed molecules: " + std::to_string(physical)
+                    + "\nAssigned molecules: " + std::to_string(assigned)
+                    + "\nEmitted molecules: " + std::to_string(emitted));
+                last_progress = Clock::now();
+            }
+        };
+
+        std::cerr << "UniDex: P08 persistent chunk execution: "
+                  << p08_options.reader_teams*p08_streams << " reader threads, "
+                  << p08_options.processing_workers << " processing workers, "
+                  << codec_workers << " codec workers, one coordinator; "
+                  << p08_options.chunk_size << " bundles/chunk\n";
+        p08_stats = run_p08_chunks<P08Result>(p08_groups, p08_options, process, consume);
+
+        // No processing worker remains alive. Merge complete worker-local
+        // QC and cell counts exactly once, with original mode scoping.
+        const auto reduction_start = Clock::now();
+        const auto reduction_cpu = p08_thread_cpu_seconds();
+        for (const auto& state : states) {
+            input_qc.merge(state.input_qc);
+            p08_molecular_cpu += state.molecular_cpu;
+            p08_output_cpu += state.output_cpu;
+            p08_encoding_cpu += state.encoding_cpu;
+            for (std::size_t mi=0; mi<contexts.size(); ++mi) {
+                auto& context = *contexts[mi];
+                context.qc.merge(state.mode_qc[mi]);
+                const auto& local = state.counts[mi];
+                for (const auto& [identity, count] : local.cell_counts) {
+                    context.cell_counts[identity] += count;
+                    if (multimode) {
+                        auto scoped = identity;
+                        scoped.insert(scoped.begin(), context.name);
+                        cell_counts[scoped] += count;
+                    } else {
+                        cell_counts[identity] += count;
+                    }
+                }
+                for (const auto& [sample, count] : local.sample_counts)
+                    context.sample_counts[sample] += count;
+                for (const auto& [role, counts] : local.tier_counts)
+                    for (const auto& [sample, count] : counts)
+                        context.tier_counts.at(role).at(sample) += count;
+                for (const auto& [roles, counts] : local.tier_pair_counts)
+                    for (const auto& [samples, count] : counts)
+                        context.tier_pair_counts.at(roles)[samples] += count;
+                context.written_records += local.records;
+                context.retained_bases += local.bases;
+            }
+        }
+        p08_final_reduction_cpu = p08_thread_cpu_seconds()-reduction_cpu;
+        relaxed_output_reduction_seconds += elapsed(reduction_start);
+        if (relaxed_reserved_counters != emitted)
+            throw std::logic_error("Persistent reserved counter and output count mismatch");
+        std::uint64_t physical_check = 0;
+        for (std::size_t i=0; i<p08_stats.group_bundles.size(); ++i) {
+            const auto n = p08_stats.group_bundles[i];
+            if (n != group_statistics[i].at("physical_records").get<std::uint64_t>())
+                throw std::logic_error("Persistent physical group count mismatch");
+            physical_check += n;
+        }
+        if (physical_check != physical)
+            throw std::logic_error("Persistent physical record count mismatch");
+        p08_capped_groups = std::count(p08_stats.completion.begin(),
+            p08_stats.completion.end(), "limit_reached");
+        reading_seconds = p08_stats.input_cpu_seconds;
+        assay_seconds = p08_molecular_cpu;
+        assembly_seconds = p08_output_cpu;
+        peak_pending_batches = p08_stats.peak_input_leases;
+        peak_assay_threads = p08_options.processing_workers;
+        reached_eof = true;
+
+    } else if (relaxed_pipeline) {
 
 
         // Finalization depends only on immutable mode
@@ -3708,7 +4173,9 @@ Json execute_serial(
             );
     }
 
-    if (relaxed_pipeline) {
+    if (p08_enabled) {
+        // Persistent statistics already collected after all threads joined.
+    } else if (relaxed_pipeline) {
 
         const auto stats =
             relaxed_pipeline->statistics();
@@ -3750,7 +4217,8 @@ Json execute_serial(
         auto& stats = group_statistics.at(i);
 
         auto completion =
-            relaxed_pipeline
+            p08_enabled ? p08_stats.completion.at(i)
+            : relaxed_pipeline
             ? relaxed_pipeline->group_completion().at(i)
             : reader.group_completion().at(i);
 
@@ -3973,7 +4441,8 @@ Json execute_serial(
         {"reached_input_eof",
             reached_eof
             && (
-                relaxed_pipeline
+                p08_enabled ? p08_capped_groups == 0
+                : relaxed_pipeline
                 ? relaxed_pipeline->capped_groups() == 0
                 : reader.capped_groups() == 0
             )
@@ -4025,17 +4494,20 @@ Json execute_serial(
         {"input_groups", group_statistics},
 
         {"completed_input_groups",
-            relaxed_pipeline
+            p08_enabled ? p08_groups.size() - p08_capped_groups
+            : relaxed_pipeline
             ? relaxed_pipeline->exhausted_groups()
             : reader.exhausted_groups()},
 
         {"capped_input_groups",
-            relaxed_pipeline
+            p08_enabled ? p08_capped_groups
+            : relaxed_pipeline
             ? relaxed_pipeline->capped_groups()
             : reader.capped_groups()},
 
         {"traversed_input_groups",
-            relaxed_pipeline
+            p08_enabled ? p08_groups.size()
+            : relaxed_pipeline
             ? (
                 relaxed_pipeline->exhausted_groups()
                 + relaxed_pipeline->capped_groups()
@@ -4458,6 +4930,74 @@ Json execute_serial(
                 "overlapping stages; molecular and finalization "
                 "worker times are summed elapsed times; "
                 "reading includes scheduling latency";
+    }
+
+
+    if (p08_enabled) {
+        report["execution_engine"] = "persistent_chunk_pipeline_P08";
+        auto& parallel = report["parallel_execution"];
+        parallel["strategy"] = "persistent_chunk_pipeline_P08";
+        parallel["worker_model"] = "dedicated_readers_fused_processing_workers";
+        parallel["reader_threads"] = p08_stats.reader_threads;
+        parallel["application_workers"] = p08_stats.processing_workers;
+        parallel["codec_workers"] = codec_workers;
+        parallel["coordinator_threads"] = 1;
+        parallel["allocated_execution_threads"] = p08_stats.reader_threads
+            + p08_stats.processing_workers + codec_workers + 1;
+        if (parallel["allocated_execution_threads"].get<std::size_t>() != total_threads)
+            throw std::logic_error("Persistent execution thread budget mismatch");
+        parallel["physical_batch_capacity"] = p08_options.chunk_size;
+        parallel["molecular_slice_size"] = p08_options.chunk_size;
+        parallel["pipeline_chunk_size"] = p08_options.chunk_size;
+        parallel["persistent_assay_workers"] = p08_stats.processing_workers;
+        parallel["peak_active_input_groups"] = p08_stats.peak_active_groups;
+        parallel["maximum_active_input_groups"] = p08_options.reader_teams;
+        parallel["peak_input_queue"] = p08_stats.peak_input_queue;
+        parallel["peak_result_queue"] = p08_stats.peak_result_queue;
+        parallel["peak_input_leases"] = p08_stats.peak_input_leases;
+        parallel["input_pool_batches"] = p08_options.input_pool_batches;
+        parallel["result_queue_batches"] = p08_options.result_queue_batches;
+        parallel["queue_capacity_batches"] = p08_options.input_pool_batches;
+        parallel["chunks_read"] = p08_stats.chunks_read;
+        parallel["chunks_processed"] = p08_stats.chunks_processed;
+        parallel["chunks_written"] = p08_stats.chunks_written;
+        // Compatibility fields describe whole chunks, not scheduled futures.
+        parallel["tasks_submitted"] = p08_stats.chunks_read;
+        parallel["tasks_completed"] = p08_stats.chunks_written;
+        parallel["tasks_cancelled"] = 0;
+        parallel["task_accounting_semantics"] = "completed_whole_chunks";
+        parallel["counter_range_reservations"] = relaxed_counter_reservations;
+        parallel["reserved_output_counters"] = relaxed_reserved_counters;
+        parallel["shared_cram_input_codecs"] = shared_cram_input && bool(shared_codec_pool);
+        parallel["shared_cram_output_codecs"] = false;
+        parallel["fastq_input_backend"] = "automatic_BGZF_or_zlib";
+        report["partition_retirement_policy"] = "finalize_only";
+        if (multimode)
+            for (const auto& context : contexts)
+                report["modes"][context->name]["retirement_policy"] = "finalize_only";
+        report["fastq_emission"] = {
+            {"strategy", "worker_local_chunk_fragments"},
+            {"bundles_accepted", emitted},
+            {"bundles_written", emitted},
+            {"records_written", written_records_total},
+            {"fragments_submitted", p08_fragments},
+            {"fragments_written", p08_fragments},
+            {"compressed_bytes", p08_fragment_bytes},
+            {"uncompressed_bytes", p08_fragment_text_bytes},
+            {"memory_budget_semantics", "bounded_chunk_pool_and_result_queue; reusable_worker_buffers"}
+        };
+        auto& timing = report["timing"];
+        timing["stage_timing_semantics"] =
+            "P08: reading/assay/assembly are summed thread CPU seconds; "
+            "writing/reduction/validation are elapsed wall seconds";
+        timing["p08_input_cpu_seconds"] = p08_stats.input_cpu_seconds;
+        timing["p08_fused_worker_cpu_seconds"] = p08_stats.worker_cpu_seconds;
+        timing["p08_coordinator_cpu_seconds"] = p08_stats.consumer_cpu_seconds;
+        timing["p08_molecular_and_qc_cpu_seconds"] = p08_molecular_cpu;
+        timing["p08_counter_formatting_cpu_seconds"] = p08_output_cpu;
+        timing["p08_encoding_cpu_seconds"] = p08_encoding_cpu;
+        timing["p08_final_reduction_cpu_seconds"] = p08_final_reduction_cpu;
+        timing["output_coordinator_reduction_seconds"] = relaxed_output_reduction_seconds;
     }
 
     // Archive universal molecular QC.

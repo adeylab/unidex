@@ -483,13 +483,10 @@ GroupBatchResult PhysicalGroupBatchReader::finish_batch(
                 const auto& record =
                     batch.slot(stream, i);
 
-                const auto observed =
-                    source.fastq
-                    && impl_->options.strip_mate_suffix
-                    ? normalize_read_identity(
-                        record.name
-                      )
-                    : record.name;
+                auto observed = std::string_view(record.name);
+                if (source.fastq && impl_->options.strip_mate_suffix
+                    && (observed.ends_with("/1") || observed.ends_with("/2")))
+                    observed.remove_suffix(2);
 
                 if (observed.empty()) {
 
@@ -520,7 +517,7 @@ GroupBatchResult PhysicalGroupBatchReader::finish_batch(
                         + "=" + identity
                         + ", "
                         + source.specification.name
-                        + "=" + observed
+                        + "=" + std::string(observed)
                     );
                 }
 
