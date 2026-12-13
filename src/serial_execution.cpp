@@ -1591,9 +1591,25 @@ Json execute_serial(
             );
 
         options.batch_capacity =
-            std::min<std::size_t>(
-                batch_size,
-                4096
+            std::max<std::size_t>(
+                4096,
+                std::min<std::size_t>(
+                    32768,
+                    batch_size
+                )
+            );
+
+        options.molecular_slice_size =
+            std::max<std::size_t>(
+                256,
+                std::min<std::size_t>(
+                    2048,
+                    options.batch_capacity
+                        / std::max<std::size_t>(
+                            1,
+                            total_threads
+                        )
+                )
             );
 
         options.max_records = limit;
@@ -1607,18 +1623,20 @@ Json execute_serial(
             FastqBackend::Automatic;
 
         auto relaxed_processor =
-            [&](const SequencingBatch& source) -> Batch
+            [&](const SequencingBatch& source,
+                std::size_t begin,
+                std::size_t end) -> Batch
         {
             Batch result;
 
-            result.reserve(source.size());
+            result.reserve(end - begin);
 
             const auto group_index =
                 source.position().input_group_index;
 
             for (
-                std::size_t i = 0;
-                i < source.size();
+                std::size_t i = begin;
+                i < end;
                 ++i
             ) {
 

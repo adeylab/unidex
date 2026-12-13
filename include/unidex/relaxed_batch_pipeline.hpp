@@ -29,7 +29,9 @@ struct RelaxedBatchPipelineOptions {
 
     std::size_t active_groups = 1;
 
-    std::size_t batch_capacity = 1024;
+    std::size_t batch_capacity = 32768;
+
+    std::size_t molecular_slice_size = 2048;
 
     std::uint64_t max_records = 0;
 
@@ -73,7 +75,13 @@ class RelaxedBatchPipeline {
 public:
 
     using Processor =
-        std::function<Result(const SequencingBatch&)>;
+        std::function<
+            Result(
+                const SequencingBatch&,
+                std::size_t,
+                std::size_t
+            )
+        >;
 
     RelaxedBatchPipeline(
         const InputManifest& manifest,
@@ -95,6 +103,7 @@ public:
         if (
             !options_.active_groups
             || !options_.batch_capacity
+            || !options_.molecular_slice_size
             || !processor_
         ) {
             throw std::invalid_argument(
@@ -203,8 +212,14 @@ public:
 
     bool traversed_all_groups() const noexcept
     {
-        return next_group_ == manifest_.groups.size()
-            && groups_.empty();
+        return std::all_of(
+            completion_.begin(),
+            completion_.end(),
+            [](const auto& status) {
+                return status == "eof"
+                    || status == "limit_reached";
+            }
+        );
     }
 
     std::size_t capped_groups() const
@@ -281,6 +296,11 @@ private:
         bool terminal = false;
 
         bool sealed = false;
+
+        std::shared_ptr<SequencingBatchLease>
+            processing_batch;
+
+        std::size_t next_slice = 0;
     };
 
     static std::size_t queue_capacity(
@@ -577,85 +597,125 @@ private:
         return true;
     }
 
+
     bool submit_processing(Group& group)
     {
-        // Bound accepted processing work, including
-        // completed results not yet collected.
-
         const auto maximum =
             2 * options_.active_groups
             + std::max<std::size_t>(
                 1,
-                options_.workers
+                2 * options_.workers
             );
 
-        if (pending_.size() >= maximum)
-            return false;
+        if (!group.processing_batch) {
 
-        // Keep the callable in shared ownership so
-        // a rejected submission cannot lose a lease.
+            if (!group.filling || !group.sealed)
+                return false;
 
-        auto owned =
-            std::make_shared<
-                SequencingBatchLease
-            >(
-                std::move(*group.filling)
-            );
+            group.processing_batch =
+                std::make_shared<
+                    SequencingBatchLease
+                >(
+                    std::move(*group.filling)
+                );
 
-        auto future = tasks_.try_submit(
-            ExecutionPriority::Molecular,
-            [this, owned]() mutable {
+            group.filling.reset();
 
-                const auto start = Clock::now();
+            group.sealed = false;
 
-                auto result =
-                    processor_(**owned);
-
-                const double seconds =
-                    Seconds(
-                        Clock::now() - start
-                    ).count();
-
-                // Release input allocations immediately.
-                // The returned result must own its data.
-
-                owned->release();
-
-                return Processed{
-                    std::move(result),
-                    seconds
-                };
-            }
-        );
-
-        if (!future) {
-
-            *group.filling =
-                std::move(*owned);
-
-            return false;
+            group.next_slice = 0;
         }
 
-        pending_.push_back(
-            {std::move(*future)}
-        );
+        bool progress = false;
 
-        group.filling.reset();
+        auto owned = group.processing_batch;
 
-        group.sealed = false;
+        const auto count = (**owned).size();
 
-        statistics_.peak_outstanding_batches =
-            std::max(
-                statistics_.peak_outstanding_batches,
-                pending_.size()
+        while (
+            group.next_slice < count
+            && pending_.size() < maximum
+        ) {
+
+            const auto begin =
+                group.next_slice;
+
+            const auto end =
+                begin + std::min(
+                    options_.molecular_slice_size,
+                    count - begin
+                );
+
+            auto future = tasks_.try_submit(
+                ExecutionPriority::Molecular,
+                [this, owned, begin, end]() {
+
+                    const auto start =
+                        Clock::now();
+
+                    auto result = processor_(
+                        **owned,
+                        begin,
+                        end
+                    );
+
+                    const double seconds =
+                        Seconds(
+                            Clock::now() - start
+                        ).count();
+
+                    return Processed{
+                        std::move(result),
+                        seconds
+                    };
+                }
             );
 
-        return true;
+            if (!future)
+                break;
+
+            pending_.push_back(
+                {std::move(*future)}
+            );
+
+            group.next_slice = end;
+
+            progress = true;
+
+            statistics_.peak_outstanding_batches =
+                std::max(
+                    statistics_.peak_outstanding_batches,
+                    pending_.size()
+                );
+        }
+
+        if (group.next_slice == count) {
+
+            // Accepted molecular tasks retain shared
+            // ownership until their captures are released.
+
+            group.processing_batch.reset();
+
+            group.next_slice = 0;
+
+            progress = true;
+        }
+
+        return progress;
     }
+
 
     bool advance_group(Group& group)
     {
         bool progress = false;
+
+        if (group.processing_batch) {
+
+            progress |= submit_processing(group);
+
+            if (group.processing_batch)
+                return progress;
+        }
 
         if (!group.filling) {
 
@@ -725,7 +785,8 @@ private:
                 [](const auto& group) {
 
                     return group->terminal
-                        && !group->filling;
+                        && !group->filling
+                        && !group->processing_batch;
                 }
             ),
             groups_.end()
