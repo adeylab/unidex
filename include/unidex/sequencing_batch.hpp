@@ -118,6 +118,14 @@ public:
 
     bool sealed() const noexcept;
 
+    // Internal exclusive producer/consumer handoff. A deferred batch is not
+    // sealed/readable until the processing worker has decoded every stream.
+    void begin_raw_fastq();
+    std::string& raw_fastq_stream(StreamId stream);
+    void defer_raw_fastq(std::size_t count);
+    bool raw_fastq_pending() const noexcept;
+    void decode_raw_fastq(const BundleReaderOptions& options);
+
     const SequencingRecord& record(
         StreamId stream,
         std::size_t index
@@ -159,6 +167,8 @@ private:
         streams_;
 
     std::vector<std::string> identities_;
+    std::vector<std::string> raw_fastq_;
+    std::optional<std::size_t> raw_count_;
 };
 
 

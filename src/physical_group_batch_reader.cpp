@@ -71,6 +71,7 @@ struct PhysicalGroupBatchReader::Impl {
     SequencingBatch* active_batch = nullptr;
 
     std::size_t requested_records = 0;
+    bool defer_fastq_decode = false;
 };
 
 
@@ -78,7 +79,8 @@ PhysicalGroupBatchReader::PhysicalGroupBatchReader(
     std::vector<InputStreamSpec> streams,
     std::size_t input_group_index,
     const BundleReaderOptions& options,
-    std::uint64_t max_records
+    std::uint64_t max_records,
+    bool defer_fastq_decode
 )
     : impl_(std::make_unique<Impl>())
 {
@@ -87,6 +89,9 @@ PhysicalGroupBatchReader::PhysicalGroupBatchReader(
     impl_->input_group_index = input_group_index;
 
     impl_->max_records = max_records;
+    impl_->defer_fastq_decode = defer_fastq_decode;
+    if (defer_fastq_decode && std::any_of(streams.begin(),streams.end(),[](const auto& s){return s.format!=InputRecordFormat::Fastq;}))
+        throw std::invalid_argument("Deferred FASTQ decoding requires all FASTQ streams");
 
     if (streams.empty()) {
 
@@ -309,6 +314,7 @@ std::size_t PhysicalGroupBatchReader::begin_batch(
         first_global_ordinal;
 
     batch.reset(position);
+    if (impl_->defer_fastq_decode) batch.begin_raw_fastq();
 
     for (auto& source : impl_->sources) {
 
@@ -362,8 +368,10 @@ StreamFillResult PhysicalGroupBatchReader::fill_stream(
     try {
 
         StreamFillResult result;
-
-        while (
+        if (impl_->defer_fastq_decode) {
+            result.records=source.fastq->read_raw_records(batch.raw_fastq_stream(stream),impl_->requested_records);
+            result.eof=result.records<impl_->requested_records;
+        } else while (
             result.records < impl_->requested_records
         ) {
 
@@ -456,6 +464,9 @@ GroupBatchResult PhysicalGroupBatchReader::finish_batch(
             }
         }
 
+        if (impl_->defer_fastq_decode) {
+            batch.defer_raw_fastq(records);
+        } else {
         // Preserve original BundleReader semantics.
         //
         // FASTQ mate suffix normalization is optional.
@@ -533,6 +544,7 @@ GroupBatchResult PhysicalGroupBatchReader::finish_batch(
         }
 
         batch.seal(records);
+        }
 
         impl_->count += records;
 
@@ -605,7 +617,9 @@ GroupBatchResult PhysicalGroupBatchReader::next(
             fill_stream(stream, batch);
         }
 
-        return finish_batch(batch);
+        const auto result=finish_batch(batch);
+        if (batch.raw_fastq_pending()) batch.decode_raw_fastq(impl_->options);
+        return result;
 
     } catch (...) {
 

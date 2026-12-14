@@ -4,6 +4,7 @@
 #include "unidex/relaxed_batch_pipeline.hpp"
 #include "unidex/persistent_chunk_pipeline.hpp"
 #include "unidex/p08_counter_bank.hpp"
+#include "unidex/p08_cell_reduce.hpp"
 #include "unidex/fastq_format.hpp"
 #include <htslib/thread_pool.h>
 #include "unidex/parallel_fastq_emitter.hpp"
@@ -1886,6 +1887,7 @@ Json execute_serial(
         p08_fragment_text_bytes = 0;
     double p08_molecular_cpu = 0, p08_output_cpu = 0,
         p08_encoding_cpu = 0, p08_final_reduction_cpu = 0;
+    double p08_cell_reduction_wall_seconds = 0;
 
     auto process_chunk =
         [&](const SequencingBatch& source,
@@ -2466,6 +2468,8 @@ Json execute_serial(
         p08_options.per_group_limit = max_records_per_group;
         p08_options.readers = reader_options;
         p08_options.readers.fastq.backend = FastqBackend::Automatic;
+        p08_options.defer_fastq_decode = std::all_of(p08_groups.front().begin(),p08_groups.front().end(),
+            [](const auto& stream){return stream.format==InputRecordFormat::Fastq;});
         if (p08_bgzf_codec_workers) {
             auto* pool = hts_tpool_init(static_cast<int>(p08_bgzf_codec_workers));
             if (!pool) throw std::runtime_error("Cannot allocate P08 BGZF pool");
@@ -2487,7 +2491,7 @@ Json execute_serial(
             std::uint64_t bundles = 0;
         };
         struct P08WorkerCounts {
-            std::unordered_map<BarcodeCombinationKey, std::uint64_t, P08KeyHash> cell_counts;
+            P08CellCounts cell_counts;
             std::map<std::string, std::uint64_t> sample_counts;
             std::map<std::string, std::map<std::string, std::uint64_t>> tier_counts;
             std::map<ModeContext::LabelPair, std::map<ModeContext::LabelPair, std::uint64_t>> tier_pair_counts;
@@ -2562,7 +2566,7 @@ Json execute_serial(
                 result.bases += nbases;
                 local.records += nrecords;
                 local.bases += nbases;
-                ++local.cell_counts[assembled.barcode_identity];
+                local.cell_counts.increment(assembled.barcode_identity);
                 if (context.sample_counts_enabled)
                     ++local.sample_counts[assembled.sample];
                 if (context.tier_counts_enabled) {
@@ -2830,16 +2834,6 @@ Json execute_serial(
                 auto& context = *contexts[mi];
                 context.qc.merge(state.mode_qc[mi]);
                 const auto& local = state.counts[mi];
-                for (const auto& [identity, count] : local.cell_counts) {
-                    context.cell_counts[identity] += count;
-                    if (multimode) {
-                        auto scoped = identity;
-                        scoped.insert(scoped.begin(), context.name);
-                        cell_counts[scoped] += count;
-                    } else {
-                        cell_counts[identity] += count;
-                    }
-                }
                 for (const auto& [sample, count] : local.sample_counts)
                     context.sample_counts[sample] += count;
                 for (const auto& [role, counts] : local.tier_counts)
@@ -2852,6 +2846,23 @@ Json execute_serial(
                 context.retained_bases += local.bases;
             }
         }
+        // All input, molecular and physical writer workers have joined.
+        // Reuse the released thread budget for exact cell-count reduction.
+        const auto cell_reduce_start=Clock::now();
+        for (std::size_t mi=0;mi<contexts.size();++mi) {
+            auto& context=*contexts[mi];
+            std::vector<const P08CellCounts*> inputs;
+            for (const auto& state:states) inputs.push_back(&state.counts[mi].cell_counts);
+            context.cell_counts=p08_reduce_cells(inputs,std::min<std::size_t>(32,total_threads-codec_workers));
+            if (!multimode) cell_counts=context.cell_counts;
+            else for (const auto& [identity,count]:context.cell_counts) {
+                auto scoped=identity; scoped.insert(scoped.begin(),context.name);
+                cell_counts[scoped]+=count;
+            }
+        }
+        p08_cell_reduction_wall_seconds=elapsed(cell_reduce_start);
+        // This clock measures the coordinator only; full reduction wall time
+        // and process-wide CPU remain separately reported.
         p08_final_reduction_cpu = p08_thread_cpu_seconds()-reduction_cpu;
         relaxed_output_reduction_seconds += elapsed(reduction_start);
         if (relaxed_reserved_counters != emitted)
@@ -5020,6 +5031,8 @@ Json execute_serial(
         parallel["shared_cram_input_codecs"] = shared_cram_input && bool(shared_codec_pool);
         parallel["shared_cram_output_codecs"] = false;
         parallel["fastq_input_backend"] = "automatic_BGZF_or_zlib";
+        parallel["deferred_fastq_decoding"] = p08_options.defer_fastq_decode;
+        parallel["cell_reduction_workers"] = std::min<std::size_t>(32,total_threads-codec_workers);
         report["partition_retirement_policy"] = "finalize_only";
         if (multimode)
             for (const auto& context : contexts)
@@ -5043,12 +5056,18 @@ Json execute_serial(
             "P08: reading/assay/assembly are summed thread CPU seconds; "
             "writing/reduction/validation are elapsed wall seconds";
         timing["p08_input_cpu_seconds"] = p08_stats.input_cpu_seconds;
+        timing["p08_fastq_decode_cpu_seconds"] = p08_stats.fastq_decode_cpu_seconds;
+        timing["p08_worker_input_wait_seconds_sum"] = p08_stats.worker_input_wait_seconds;
+        timing["p08_worker_output_wait_seconds_sum"] = p08_stats.worker_output_wait_seconds;
+        timing["p08_reader_queue_wait_seconds_sum"] = p08_stats.reader_queue_wait_seconds;
+        timing["p08_reader_fill_wall_seconds_by_thread"] = p08_stats.reader_fill_wall_seconds;
         timing["p08_fused_worker_cpu_seconds"] = p08_stats.worker_cpu_seconds;
         timing["p08_coordinator_cpu_seconds"] = p08_stats.consumer_cpu_seconds;
         timing["p08_molecular_and_qc_cpu_seconds"] = p08_molecular_cpu;
         timing["p08_counter_formatting_cpu_seconds"] = p08_output_cpu;
         timing["p08_encoding_cpu_seconds"] = p08_encoding_cpu;
-        timing["p08_final_reduction_cpu_seconds"] = p08_final_reduction_cpu;
+        timing["p08_final_reduction_coordinator_cpu_seconds"] = p08_final_reduction_cpu;
+        timing["p08_cell_reduction_wall_seconds"] = p08_cell_reduction_wall_seconds;
         timing["p08_writer_cpu_seconds"] = p08_writer_stats.worker_cpu;
         timing["p08_writer_drain_seconds"] = p08_writer_drain_seconds;
         timing["output_coordinator_reduction_seconds"] = relaxed_output_reduction_seconds;

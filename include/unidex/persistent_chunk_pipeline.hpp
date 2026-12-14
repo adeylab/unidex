@@ -90,6 +90,7 @@ struct P08ChunkOptions {
     std::size_t result_queue_batches = 4;
     std::uint64_t per_group_limit = 0;
     BundleReaderOptions readers;
+    bool defer_fastq_decode = false;
 };
 
 struct P08ChunkStats {
@@ -101,6 +102,10 @@ struct P08ChunkStats {
     std::size_t peak_input_leases = 0;
     std::uint64_t chunks_read = 0, chunks_processed = 0, chunks_written = 0;
     double input_cpu_seconds = 0, worker_cpu_seconds = 0, consumer_cpu_seconds = 0;
+    double fastq_decode_cpu_seconds = 0;
+    double worker_input_wait_seconds = 0, worker_output_wait_seconds = 0;
+    double reader_queue_wait_seconds = 0;
+    std::vector<double> reader_fill_wall_seconds;
 };
 
 // One team per active physical group, one persistent reader per physical
@@ -153,6 +158,13 @@ P08ChunkStats run_p08_chunks(
     stats.processing_workers = options.processing_workers;
     std::vector<double> reader_cpu(stats.reader_threads, 0);
     std::vector<double> worker_cpu(options.processing_workers, 0);
+    std::vector<double> decode_cpu(options.processing_workers, 0);
+    std::vector<double> reader_fill_wall(stats.reader_threads, 0);
+    std::vector<double> reader_queue_wait(teams.size(), 0);
+    std::vector<double> worker_input_wait(options.processing_workers, 0);
+    std::vector<double> worker_output_wait(options.processing_workers, 0);
+    using WallClock=std::chrono::steady_clock;
+    auto wall_elapsed=[](WallClock::time_point start){return std::chrono::duration<double>(WallClock::now()-start).count();};
     std::atomic<bool> cancelled{false};
     std::atomic<std::size_t> next_group{0}, active_groups{0}, peak_groups{0};
     std::atomic<std::size_t> readers_left{options.reader_teams};
@@ -203,7 +215,9 @@ P08ChunkStats run_p08_chunks(
                     while (true) {
                         t.phase.arrive_and_wait();
                         if (t.stop) break;
+                        const auto fill_start=WallClock::now();
                         fill(t, si);
+                        reader_fill_wall[ti*nstreams+si]+=wall_elapsed(fill_start);
                         t.phase.arrive_and_wait();
                     }
                     try { reader_cpu[ti*nstreams+si] = p08_thread_cpu_seconds()-cpu; }
@@ -221,7 +235,7 @@ P08ChunkStats run_p08_chunks(
                         if (gi >= groups.size()) break;
                         peak_update(peak_groups, active_groups.fetch_add(1)+1);
                         PhysicalGroupBatchReader reader(groups[gi], gi,
-                            options.readers, options.per_group_limit);
+                            options.readers, options.per_group_limit, options.defer_fastq_decode);
                         stats.completion[gi] = "reading";
                         while (!cancelled.load()) {
                             auto lease = pool.acquire();
@@ -230,13 +244,18 @@ P08ChunkStats run_p08_chunks(
                             t.reader = &reader;
                             t.batch = &**lease;
                             t.phase.arrive_and_wait();
+                            const auto fill_start=WallClock::now();
                             fill(t, 0);
+                            reader_fill_wall[ti*nstreams]+=wall_elapsed(fill_start);
                             t.phase.arrive_and_wait();
                             if (cancelled.load()) break;
                             const auto result = reader.finish_batch(**lease);
                             if (result.records) {
                                 stats.group_bundles[gi] += result.records;
-                                if (!input.push(std::move(*lease))) break;
+                                const auto push_start=WallClock::now();
+                                const bool accepted=input.push(std::move(*lease));
+                                reader_queue_wait[ti]+=wall_elapsed(push_start);
+                                if (!accepted) break;
                                 ++chunks_read;
                             }
                             if (result.completion != GroupReadCompletion::Reading) break;
@@ -259,12 +278,24 @@ P08ChunkStats run_p08_chunks(
                 if (!await_launch()) return;
                 try {
                     const auto start = p08_thread_cpu_seconds();
-                    while (auto lease = input.pop()) {
+                    while (true) {
+                        const auto wait_start=WallClock::now();
+                        auto lease=input.pop();
+                        worker_input_wait[wi]+=wall_elapsed(wait_start);
+                        if (!lease) break;
+                        if ((*lease)->raw_fastq_pending()) {
+                            const auto start_decode=p08_thread_cpu_seconds();
+                            (*lease)->decode_raw_fastq(options.readers);
+                            decode_cpu[wi]+=p08_thread_cpu_seconds()-start_decode;
+                        }
                         auto result = process(wi, **lease);
                         // Return physical storage before waiting on the writer.
                         lease->release();
                         ++chunks_processed;
-                        if (!output.push(std::move(result))) break;
+                        const auto push_start=WallClock::now();
+                        const bool accepted=output.push(std::move(result));
+                        worker_output_wait[wi]+=wall_elapsed(push_start);
+                        if (!accepted) break;
                     }
                     worker_cpu[wi] = p08_thread_cpu_seconds()-start;
                 } catch (...) { fail(std::current_exception()); }
@@ -306,6 +337,11 @@ P08ChunkStats run_p08_chunks(
     stats.peak_input_leases = pool.statistics().peak_outstanding;
     for (auto cpu : reader_cpu) stats.input_cpu_seconds += cpu;
     for (auto cpu : worker_cpu) stats.worker_cpu_seconds += cpu;
+    for (auto cpu : decode_cpu) stats.fastq_decode_cpu_seconds += cpu;
+    for(auto t:worker_input_wait)stats.worker_input_wait_seconds+=t;
+    for(auto t:worker_output_wait)stats.worker_output_wait_seconds+=t;
+    for(auto t:reader_queue_wait)stats.reader_queue_wait_seconds+=t;
+    stats.reader_fill_wall_seconds=std::move(reader_fill_wall);
     return stats;
 }
 

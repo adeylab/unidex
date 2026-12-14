@@ -64,7 +64,8 @@ public:
         std::vector<InputStreamSpec> streams,
         std::size_t input_group_index,
         const BundleReaderOptions& options = {},
-        std::uint64_t max_records = 0
+        std::uint64_t max_records = 0,
+        bool defer_fastq_decode = false
     );
 
     ~PhysicalGroupBatchReader();

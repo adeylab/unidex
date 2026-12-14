@@ -1,4 +1,5 @@
 #include "unidex/sequencing_batch.hpp"
+#include "unidex/p08_fastq_decode.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -179,6 +180,7 @@ void SequencingBatch::reset(
     position_ = position;
     size_ = 0;
     sealed_ = false;
+    raw_count_.reset();
 }
 
 
@@ -244,6 +246,52 @@ void SequencingBatch::seal(std::size_t count)
     sealed_ = true;
 }
 
+
+void SequencingBatch::begin_raw_fastq() {
+    if (sealed_ || raw_count_) throw std::logic_error("Invalid raw FASTQ batch initialization");
+    raw_fastq_.resize(layout_->size());
+    for (auto& text : raw_fastq_) text.clear();
+}
+std::string& SequencingBatch::raw_fastq_stream(StreamId stream) {
+    if (sealed_ || raw_count_) throw std::logic_error("Raw FASTQ batch is not writable");
+    return raw_fastq_.at(stream);
+}
+void SequencingBatch::defer_raw_fastq(std::size_t count) {
+    if (sealed_ || raw_count_ || count>capacity_ || raw_fastq_.size()!=layout_->size())
+        throw std::logic_error("Invalid raw FASTQ batch handoff");
+    raw_count_=count;
+}
+bool SequencingBatch::raw_fastq_pending() const noexcept { return raw_count_.has_value(); }
+void SequencingBatch::decode_raw_fastq(const BundleReaderOptions& options) {
+    if (!raw_count_ || sealed_) throw std::logic_error("No pending raw FASTQ batch");
+    const auto n=*raw_count_;
+    for (StreamId stream=0; stream<layout_->size(); ++stream) {
+        auto text=std::string_view(raw_fastq_[stream]);
+        for (std::size_t i=0;i<n;++i) {
+            auto& record=streams_[stream][i];
+            const auto ordinal=checked_ordinal(position_.first_group_ordinal,i);
+            try { p08_decode_raw_record(text,options.fastq.quality_offset,record); }
+            catch (const std::exception& e) {
+                throw std::runtime_error("FASTQ stream "+layout_->name(stream)+", group "
+                    +std::to_string(position_.input_group_index)+", record "
+                    +std::to_string(ordinal)+": "+e.what());
+            }
+            record.ordinal=ordinal;
+            auto observed=std::string_view(record.name);
+            if (options.strip_mate_suffix && (observed.ends_with("/1") || observed.ends_with("/2")))
+                observed.remove_suffix(2);
+            if (observed.empty()) throw std::runtime_error("Empty normalized read identity in stream "+layout_->name(stream));
+            if (!stream) identities_[i]=observed;
+            else if (options.validate_read_names && observed!=identities_[i])
+                throw std::runtime_error("Read synchronization failure at bundle "+std::to_string(ordinal)
+                    +": "+layout_->name(0)+"="+identities_[i]+", "+layout_->name(stream)+"="+std::string(observed));
+        }
+        if (!text.empty()) throw std::runtime_error("Unexpected extra FASTQ data in raw chunk");
+        raw_fastq_[stream].clear();
+    }
+    raw_count_.reset();
+    seal(n);
+}
 
 bool SequencingBatch::sealed() const noexcept
 {

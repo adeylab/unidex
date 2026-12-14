@@ -50,6 +50,10 @@ public:
 
     bool next(SequencingRecord& output);
 
+    // Read complete four-line records into contiguous recyclable storage.
+    // Structural/content validation is deferred to the exclusive consumer.
+    std::size_t read_raw_records(std::string& output, std::size_t requested);
+
     std::uint64_t records_read() const noexcept;
 
 private:

@@ -1,4 +1,5 @@
 #include "unidex/fastq_reader.hpp"
+#include "unidex/p08_fastq_decode.hpp"
 
 #include <zlib.h>
 #include <htslib/bgzf.h>
@@ -221,7 +222,7 @@ struct FastqReader::Impl {
     }
 
 
-    bool getline(std::string& output)
+    bool getline(std::string& output, bool normalize_cr = true)
     {
         output.clear();
 
@@ -281,7 +282,7 @@ struct FastqReader::Impl {
         // Support CRLF as well as LF line endings.
 
         if (
-            !output.empty()
+            normalize_cr && !output.empty()
             && output.back() == '\r'
         ) {
             output.pop_back();
@@ -446,185 +447,64 @@ bool FastqReader::next(
         return false;
     }
 
-    if (
-        header.empty()
-        || header.front() != '@'
-    ) {
-
-        impl_->fail(
-            "FASTQ header must start with @"
-        );
-    }
-
-    if (
-        !impl_->getline(sequence)
-        || !impl_->getline(separator)
-        || !impl_->getline(qualities)
-    ) {
-
-        impl_->fail(
-            "Truncated FASTQ record"
-        );
-    }
-
-    if (
-        separator.empty()
-        || separator.front() != '+'
-    ) {
-
-        impl_->fail(
-            "FASTQ separator must start with +"
-        );
-    }
-
-    if (sequence.empty()) {
-
-        impl_->fail(
-            "Empty FASTQ sequence"
-        );
-    }
-
-    if (
-        sequence.size()
-        != qualities.size()
-    ) {
-
-        impl_->fail(
-            "Sequence and quality lengths differ"
-        );
-    }
-
-    const auto header_body =
-        std::string_view(header).substr(1);
-
-    const auto split =
-        header_body.find_first_of(" \t");
-
-    const auto name =
-        header_body.substr(0, split);
-
-    if (name.empty()) {
-
-        impl_->fail(
-            "Empty FASTQ read identifier"
-        );
-    }
-
-    // The optional + line identifier must agree
-    // with the corresponding header identifier.
-
-    if (separator.size() > 1) {
-
-        auto plus_body =
-            std::string_view(separator).substr(1);
-
-        if (plus_body.starts_with('@')) {
-            plus_body.remove_prefix(1);
-        }
-
-        const auto plus_split =
-            plus_body.find_first_of(" \t");
-
-        const auto plus_name =
-            plus_body.substr(0, plus_split);
-
-        if (plus_name != name) {
-
-            impl_->fail(
-                "FASTQ separator identifier differs "
-                "from header identifier"
-            );
-        }
-    }
-
-    output.name = name;
-
-    output.header_comment.clear();
-
-    if (split != std::string::npos) {
-
-        const auto comment_start =
-            header_body.find_first_not_of(
-                " \t", split
-            );
-
-        if (comment_start != std::string::npos) {
-
-            output.header_comment =
-                header_body.substr(
-                    comment_start
-                );
-        }
-    }
-
-    // Preserve standard nucleotide ambiguity symbols.
-    // Barcode matching will define its own policy.
-
-    // The accepted FASTQ alphabet is ASCII. One table operation
-    // normalizes and validates each nucleotide, including IUPAC ambiguity.
-    static constexpr auto nucleotide_table = [] {
-        std::array<unsigned char, 256> table{};
-        for (unsigned char c : std::string_view("ACGTNMRWSYKVHDB")) {
-            table[c] = c;
-            table[c + ('a' - 'A')] = c;
-        }
-        return table;
-    }();
-
-    for (char& base : sequence) {
-        const auto normalized = nucleotide_table[static_cast<unsigned char>(base)];
-        if (!normalized) impl_->fail("Invalid FASTQ nucleotide");
-        base = static_cast<char>(normalized);
-    }
-
-    output.sequence.swap(sequence);
-
-    if (!output.qualities) {
-        output.qualities.emplace();
-    }
-
-    auto& decoded =
-        *output.qualities;
-
-    decoded.resize(qualities.size());
-
-    for (
-        std::size_t i = 0;
-        i < qualities.size();
-        ++i
-    ) {
-
-        const auto encoded =
-            static_cast<unsigned char>(
-                qualities[i]
-            );
-
-        const int phred =
-            static_cast<int>(encoded)
-            - impl_->quality_offset;
-
-        if (
-            encoded > 126
-            || phred < 0
-            || phred > 93
-        ) {
-
-            impl_->fail(
-                "Invalid FASTQ quality character"
-            );
-        }
-
-        decoded[i] =
-            static_cast<std::uint8_t>(phred);
-    }
-
-    output.read_group.reset();
-
-    output.alignment_flags = 0;
+    if (header.empty() || header.front() != '@') impl_->fail("FASTQ header must start with @");
+    if (!impl_->getline(sequence) || !impl_->getline(separator) || !impl_->getline(qualities))
+        impl_->fail("Truncated FASTQ record");
+    decode_fastq_fields(header, sequence, separator, qualities, impl_->quality_offset,
+        output, [&](const char* message) { impl_->fail(message); });
 
     output.ordinal = ++impl_->count;
 
     return true;
+}
+
+std::size_t FastqReader::read_raw_records(std::string& output, std::size_t requested)
+{
+    output.clear();
+    std::size_t records=0;
+    while (records < requested) {
+        if (impl_->position == impl_->available && !impl_->refill()) break;
+        // Scan complete records in the decompression buffer and append
+        // the entire complete prefix in one copy, not one copy per read.
+        const char* first=impl_->buffer.data()+impl_->position;
+        const char* end=impl_->buffer.data()+impl_->available;
+        const char* complete=first;
+        std::size_t found=0;
+        while (found < requested-records && complete<end) {
+            const char* cursor=complete;
+            unsigned lines=0;
+            while (lines<4 && cursor<end) {
+                const auto* newline=static_cast<const char*>(std::memchr(cursor,'\n',end-cursor));
+                if (!newline) break;
+                cursor=newline+1;
+                ++lines;
+            }
+            if (lines!=4) break;
+            complete=cursor;
+            ++found;
+        }
+        if (found) {
+            output.append(first,static_cast<std::size_t>(complete-first));
+            impl_->position+=static_cast<std::size_t>(complete-first);
+            impl_->line_number+=4*found;
+            records+=found;
+            impl_->count+=found;
+            continue;
+        } else {
+            // Boundary case, including a final quality line without LF.
+            // getline preserves existing CRLF, NUL and EOF semantics.
+            auto& line=impl_->header_workspace;
+            if (!impl_->getline(line, false)) break;
+            output.append(line); output.push_back('\n');
+            for (unsigned i=1;i<4;++i) {
+                if (!impl_->getline(line, false)) impl_->fail("Truncated FASTQ record");
+                output.append(line); output.push_back('\n');
+            }
+        }
+        ++records;
+        ++impl_->count;
+    }
+    return records;
 }
 
 }  // namespace unidex
