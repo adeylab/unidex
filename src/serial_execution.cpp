@@ -2620,6 +2620,18 @@ Json execute_serial(
                 );
         }
 
+        // Bound FASTQ fan-in to leave capacity for
+        // shared block-parallel decompression.
+        if (manifest.format == "fastq") {
+            p08_options.reader_teams =
+                std::min<std::size_t>(
+                    p08_options.reader_teams,
+                    std::max<std::size_t>(
+                        1, total_threads / (8 * p08_streams)
+                    )
+                );
+        }
+
         p08_options.reader_teams =
             p08j_reduced_allocation(
                 "UNIDEX_P08_READER_TEAMS",
@@ -2651,11 +2663,24 @@ Json execute_serial(
         // Low physical fan-in benefits from block-parallel BGZF inflation.
         // HTSlib BGZF may create one I/O helper per attached handle; reserve
         // that capacity even if a stream falls back to ordinary gzip.
-        if (manifest.format == "fastq" && readers <= 8
+        if (manifest.format == "fastq"
             && remaining > p08_writer_threads + readers + 4) {
-            p08_bgzf_codec_workers = std::min<std::size_t>(8,
-                std::min(total_threads/8, remaining-p08_writer_threads-readers-2));
-            if (p08_bgzf_codec_workers) p08_bgzf_io_reserve=readers;
+
+            // Input-only benchmarks favor a small codec pool
+            // for one group and a larger shared pool for
+            // multiple concurrent groups.
+            const auto target_codecs =
+                p08_options.reader_teams == 1
+                    ? std::min<std::size_t>(4, total_threads/8)
+                    : std::min<std::size_t>(16, total_threads/4);
+
+            p08_bgzf_codec_workers = std::min(
+                target_codecs,
+                remaining-p08_writer_threads-readers-2
+            );
+
+            if (p08_bgzf_codec_workers)
+                p08_bgzf_io_reserve = readers;
         }
         p08_options.processing_workers = remaining-p08_writer_threads
             -p08_bgzf_codec_workers-p08_bgzf_io_reserve;
