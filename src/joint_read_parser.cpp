@@ -1,5 +1,6 @@
 #include "unidex/profiling.hpp"
 #include "unidex/joint_read_parser.hpp"
+#include "unidex/p08_transition_cache.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -662,29 +663,21 @@ void generate_candidates(
             break;
 
 
-        case ReadComponentType::Adapter:
-
-            for (
-                const auto& match
-                : component.adapter_matcher->match_at(
-                    read, begin
-                )
-            ) {
-
-                auto parsed = make_component(
-                    match.begin,
-                    match.end,
-                    match.distance
-                );
-
-                parsed.adapter = match;
-
-                result.push_back(
-                    std::move(parsed)
-                );
+        case ReadComponentType::Adapter: {
+            const auto append=[&](AdapterMatch match, std::size_t offset) {
+                match.begin+=offset;
+                match.end+=offset;
+                auto parsed=make_component(match.begin,match.end,match.distance);
+                parsed.adapter=match;
+                result.push_back(std::move(parsed));
+            };
+            if (const auto* cached=p08memo::adapter(component.adapter_matcher,read.substr(begin))) {
+                for(const auto& match:*cached) append(match,begin);
+            } else {
+                for(const auto& match:component.adapter_matcher->match_at(read,begin)) append(match,0);
             }
-
             break;
+        }
 
 
         case ReadComponentType::Umi:

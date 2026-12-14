@@ -1,5 +1,6 @@
 #include "unidex/profiling.hpp"
 #include "unidex/executable_assay.hpp"
+#include "unidex/p08_transition_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -498,19 +499,16 @@ void ExecutableAssay::process_impl(
         const auto& stream=definition_.streams[si];
         const auto& record = *records[si];
 
-        auto parsed =
-            stream.parser->parse(
-                record.sequence
-            );
-
-        const auto status =
-            parsed.status;
-
-        const auto failed_component =
-            parsed.failed_component;
-
-        put_result(result.stream_results, spare ? &spare->stream_results : nullptr,
-            stream.name, std::move(parsed));
+        const auto& parsed = [&]() -> const ReadParseResult& {
+            if (spare) {
+                if (const auto* cached=p08memo::prefix(stream.parser,record.sequence))
+                    return put_result(result.stream_results,&spare->stream_results,stream.name,*cached);
+            }
+            return put_result(result.stream_results,spare ? &spare->stream_results : nullptr,
+                stream.name,stream.parser->parse(record.sequence));
+        }();
+        const auto status=parsed.status;
+        const auto& failed_component=parsed.failed_component;
 
         if (status != ReadParseStatus::Assigned) {
 
@@ -700,6 +698,7 @@ AssayResult& ExecutableAssay::process_reusable(
     const auto lookup = [&bundle](const std::string& name) {
         return bundle.find(name);
     };
+    p08memo::Scope memo_scope;
     process_impl(bundle.global_ordinal().value_or(bundle.group_ordinal()),
         bundle.identity(), lookup, workspace.result, &workspace.spare);
     return workspace.result;

@@ -5,6 +5,7 @@
 #include "unidex/persistent_chunk_pipeline.hpp"
 #include "unidex/p08_counter_bank.hpp"
 #include "unidex/p08_cell_reduce.hpp"
+#include "unidex/p08_transition_cache.hpp"
 #include "unidex/fastq_format.hpp"
 #include <htslib/thread_pool.h>
 #include "unidex/parallel_fastq_emitter.hpp"
@@ -1889,6 +1890,7 @@ Json execute_serial(
         p08_encoding_cpu = 0, p08_final_reduction_cpu = 0;
     double p08_cell_reduction_wall_seconds = 0;
     std::size_t p08_tile_capacity = 0;
+    p08memo::Stats p08_memo_stats;
 
     auto process_chunk =
         [&](const SequencingBatch& source,
@@ -2514,6 +2516,7 @@ Json execute_serial(
             std::vector<std::unique_ptr<FastqFragmentEncoder>> encoders;
             std::vector<SliceOutput> prepared_scratch;
             std::vector<AssayWorkspace> assay_workspaces;
+            p08memo::Stats memo_stats;
             double molecular_cpu = 0, output_cpu = 0, encoding_cpu = 0;
             P08Worker(const RunInputQc& input, const std::vector<ModeQc>& modes)
                 : input_qc(input), mode_qc(modes), counts(modes.size()),
@@ -2703,6 +2706,7 @@ Json execute_serial(
                 for (auto& buffers : state.buffers) buffers.clear();
 
             state.encoding_cpu += p08_thread_cpu_seconds()-cpu_start;
+            state.memo_stats=p08memo::statistics;
             return result;
         };
 
@@ -2874,6 +2878,7 @@ Json execute_serial(
         for (const auto& state : states) {
             input_qc.merge(state.input_qc);
             p08_molecular_cpu += state.molecular_cpu;
+            p08_memo_stats += state.memo_stats;
             p08_output_cpu += state.output_cpu;
             p08_encoding_cpu += state.encoding_cpu;
             for (std::size_t mi=0; mi<contexts.size(); ++mi) {
@@ -5080,6 +5085,10 @@ Json execute_serial(
         parallel["deferred_fastq_decoding"] = p08_options.defer_fastq_decode;
         parallel["worker_preparation_tile_bundles"] = p08_tile_capacity;
         parallel["recycled_assay_workspace"] = true;
+        parallel["memoized_prefix_hits"] = p08_memo_stats.prefix_hits;
+        parallel["memoized_prefix_misses"] = p08_memo_stats.prefix_misses;
+        parallel["memoized_adapter_hits"] = p08_memo_stats.adapter_hits;
+        parallel["memoized_adapter_misses"] = p08_memo_stats.adapter_misses;
         parallel["move_retained_output_reads"] = true;
         parallel["cell_reduction_workers"] = std::min<std::size_t>(32,total_threads-codec_workers);
         report["partition_retirement_policy"] = "finalize_only";
