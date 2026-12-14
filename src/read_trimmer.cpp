@@ -254,6 +254,17 @@ std::optional<ResidualChoice> choose_residual(
                 maximum
             );
 
+        // One DP traversal computes every eligible end length instead of
+        // allocating and running a separate scalar DP for each candidate.
+        // Reverse both strings for 3-prime trimming; distance is invariant.
+        std::optional<BitEditPattern> pattern;
+        std::optional<BitEditState> state;
+        if (edit && reference.size() <= 64 && minimum <= available) {
+            pattern.emplace(reference, !five_prime);
+            state.emplace(*pattern);
+            for (std::size_t i = 0; i + 1 < minimum; ++i)
+                state->advance(five_prime ? sequence[i] : sequence[sequence.size()-1-i]);
+        }
         for (
             std::size_t length = minimum;
             length <= available;
@@ -267,13 +278,13 @@ std::optional<ResidualChoice> choose_residual(
                     sequence.size() - length
                 );
 
-            const auto distance =
-                barcode_distance(
-                    observation,
-                    reference,
-                    options.metric,
-                    radius
-                );
+            std::optional<std::size_t> distance;
+            if (state) {
+                const auto d = state->advance(five_prime ? sequence[length-1] : sequence[sequence.size()-length]);
+                if (d <= radius) distance = d;
+            } else {
+                distance = barcode_distance(observation, reference, options.metric, radius);
+            }
 
             if (!distance) {
                 continue;

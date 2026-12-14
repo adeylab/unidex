@@ -87,13 +87,16 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
         const auto& pattern = bit_patterns_.at(adapter_index).value();
 
         BitEditState state(pattern);
+        const bool partial_possible = settings.allow_terminal_partial
+            && remaining < length + radius;
+        const auto scan_length = (maximum >= minimum || partial_possible) ? maximum : 0;
 
         // One alignment pass evaluates every
         // permissible full-reference endpoint.
 
         for (
             std::size_t observed = 1;
-            maximum >= minimum && observed <= maximum;
+            observed <= scan_length;
             ++observed
         ) {
 
@@ -156,35 +159,10 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
 
             if (first_overlap <= last_overlap) {
 
-                const auto& prefixes =
-                    partial_bit_patterns_.at(
-                        adapter_index
-                    );
-
-                for (
-                    auto overlap = first_overlap;
-                    overlap <= last_overlap;
-                    ++overlap
-                ) {
-
-                    BitEditState partial_state(
-                        prefixes.at(
-                            overlap - minimum_overlap
-                        )
-                    );
-
-                    for (
-                        auto position = begin;
-                        position < read.size();
-                        ++position
-                    ) {
-                        partial_state.advance(
-                            read[position]
-                        );
-                    }
-
-                    const auto distance =
-                        partial_state.distance();
+                // The final global DP column contains distances for every
+                // reference prefix. No additional alignment passes needed.
+                for (auto overlap = first_overlap; overlap <= last_overlap; ++overlap) {
+                    const auto distance = state.prefix_distance(overlap);
 
                     if (distance <= radius) {
 

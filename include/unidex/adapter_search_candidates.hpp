@@ -86,6 +86,24 @@ adapter_search_candidates(
             return candidates;
         }
 
+        // A reverse semiglobal DP computes the minimum full-reference
+        // edit distance over all substrings starting at each read position.
+        // This is a strictly lossless screen; actual alignment enumeration,
+        // ordering and partial-overlap semantics remain in match_at().
+        if (metric == BarcodeDistanceMetric::Edit && matcher.reverse_bit_pattern(adapter)) {
+            BitEditState state(*matcher.reverse_bit_pattern(adapter));
+            for (auto pos = n; pos != 0; ) {
+                --pos;
+                if (state.advance_semiglobal(observed[pos]) <= radius)
+                    candidates[pos] = 1;
+            }
+            if (options.allow_terminal_partial) {
+                const auto tail = length >= n ? n : length + std::min(radius, n-length);
+                std::fill(candidates.begin() + (n-tail), candidates.end(), 1);
+            }
+            continue;
+        }
+
         const auto seed_count = radius + 1;
 
         const auto base_length =

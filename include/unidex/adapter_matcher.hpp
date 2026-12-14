@@ -107,7 +107,11 @@ explicit AdapterMatcher(
     std::size_t size() const noexcept;
 
     const AdapterMatcherOptions&
-        options() const noexcept;
+    options() const noexcept;
+
+    const std::optional<BitEditPattern>& reverse_bit_pattern(std::size_t i) const {
+        return reverse_bit_patterns_.at(i);
+    }
 
 private:
 
@@ -116,10 +120,8 @@ private:
     std::vector<std::optional<BitEditPattern>>
         bit_patterns_;
 
-    // Indexed by adapter, then by reference overlap
-    // minus the configured minimum overlap.
-    std::vector<std::vector<BitEditPattern>>
-        partial_bit_patterns_;
+    // Precompiled reversed reference for lossless semiglobal start screening.
+    std::vector<std::optional<BitEditPattern>> reverse_bit_patterns_;
 
 std::vector<std::string> sequences_;
 
