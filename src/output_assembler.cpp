@@ -467,8 +467,18 @@ std::string OutputAssembler::render_tag(
 }
 
 
-PreparedOutput OutputAssembler::prepare(
-    const AssayResult& result
+PreparedOutput OutputAssembler::prepare(const AssayResult& result) const
+{
+    return prepare_impl(result, nullptr);
+}
+
+PreparedOutput OutputAssembler::prepare_moving_reads(AssayResult& result) const
+{
+    return prepare_impl(result, &result);
+}
+
+PreparedOutput OutputAssembler::prepare_impl(
+    const AssayResult& result, AssayResult* movable
 ) const
 {
     if (!result.assigned()) {
@@ -617,9 +627,14 @@ PreparedOutput OutputAssembler::prepare(
         OutputRecord record;
 
 
-        record.sequence = retained.sequence;
-
-        record.qualities = retained.qualities;
+        if (movable) {
+            auto& source = movable->output_reads.at(read);
+            record.sequence = std::move(source.sequence);
+            record.qualities = std::move(source.qualities);
+        } else {
+            record.sequence = retained.sequence;
+            record.qualities = retained.qualities;
+        }
 
         record.mate = mate;
 

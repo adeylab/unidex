@@ -1888,6 +1888,7 @@ Json execute_serial(
     double p08_molecular_cpu = 0, p08_output_cpu = 0,
         p08_encoding_cpu = 0, p08_final_reduction_cpu = 0;
     double p08_cell_reduction_wall_seconds = 0;
+    std::size_t p08_tile_capacity = 0;
 
     auto process_chunk =
         [&](const SequencingBatch& source,
@@ -1895,7 +1896,8 @@ Json execute_serial(
             std::size_t end,
             RunInputQc* persistent_input_qc,
             std::vector<ModeQc>* persistent_mode_qc,
-                std::vector<SliceOutput>* persistent_outputs) -> ProcessedSlice
+                std::vector<SliceOutput>* persistent_outputs,
+                std::vector<AssayWorkspace>* persistent_assays = nullptr) -> ProcessedSlice
     {
         ProcessedSlice slice;
 
@@ -1937,6 +1939,8 @@ Json execute_serial(
         // Reuse temporary vectors within this slice.
 
         std::vector<AssayResult> results;
+        std::vector<AssayResult*> evaluated;
+        evaluated.reserve(contexts.size());
 
         std::vector<std::size_t> matching;
 
@@ -2061,6 +2065,7 @@ Json execute_serial(
             // on the immutable physical batch view.
 
             results.clear();
+            evaluated.clear();
 
             matching.clear();
 
@@ -2076,12 +2081,15 @@ Json execute_serial(
                 auto& local =
                     slice.modes[mode_index];
 
-                results.push_back(
-                    context.assay.process(view)
-                );
+                if (persistent_assays) {
+                    evaluated.push_back(&context.assay.process_reusable(
+                        view, persistent_assays->at(mode_index)));
+                } else {
+                    results.push_back(context.assay.process(view));
+                    evaluated.push_back(&results.back());
+                }
 
-                const auto& result =
-                    results.back();
+                const auto& result = *evaluated.back();
 
                 ++local.outcomes[
                     assay_status_name(result.status)
@@ -2115,7 +2123,7 @@ Json execute_serial(
                     multimode
                     ? "no_matching_mode"
                     : assay_status_name(
-                        results.front().status
+                        evaluated.front()->status
                     )
                 ];
 
@@ -2159,16 +2167,18 @@ Json execute_serial(
                 const auto& context =
                     *contexts[mode_index];
 
-                const auto& result =
-                    results[mode_index];
+                auto& result = *evaluated[mode_index];
 
                 auto& local =
                     slice.modes[mode_index];
 
-                auto prepared =
-                    context.assembler.prepare(
-                        result
-                    );
+                // The persistent pathway transfers retained sequence/quality
+                // ownership; QC must see the intact reads before transfer.
+                if (persistent_assays)
+                    persistent_mode_qc->at(mode_index).observe_emission(result);
+                auto prepared = persistent_assays
+                    ? context.assembler.prepare_moving_reads(result)
+                    : context.assembler.prepare(result);
 
                 const auto& assembled =
                     prepared.assembled;
@@ -2224,9 +2234,8 @@ Json execute_serial(
                     }
                 }
 
-                (persistent_mode_qc ? persistent_mode_qc->at(mode_index) : local.qc).observe_emission(
-                    result
-                );
+                if (!persistent_assays)
+                    (persistent_mode_qc ? persistent_mode_qc->at(mode_index) : local.qc).observe_emission(result);
 
                 ++local.emitted;
 
@@ -2504,10 +2513,12 @@ Json execute_serial(
             std::vector<std::map<PartitionIdentity, P08Buffer>> buffers;
             std::vector<std::unique_ptr<FastqFragmentEncoder>> encoders;
             std::vector<SliceOutput> prepared_scratch;
+            std::vector<AssayWorkspace> assay_workspaces;
             double molecular_cpu = 0, output_cpu = 0, encoding_cpu = 0;
             P08Worker(const RunInputQc& input, const std::vector<ModeQc>& modes)
                 : input_qc(input), mode_qc(modes), counts(modes.size()),
-                  buffers(modes.size()), encoders(modes.size()) {}
+                  buffers(modes.size()), encoders(modes.size()),
+                  assay_workspaces(modes.size()) {}
             P08Worker(P08Worker&&) noexcept = default;
             P08Worker(const P08Worker&) = delete;
         };
@@ -2533,15 +2544,48 @@ Json execute_serial(
             partition_options.buffer_memory_bytes / p08_options.processing_workers
         );
 
+        // A tile is not a scheduler task. Complete preparation, counter
+        // assignment and formatting before touching the next tile, while
+        // keeping the original chunk-level compression and physical I/O.
+        // High-cardinality counter scopes retain whole-chunk coalescing.
+        const bool combination_counter = std::any_of(
+            resolved.modes.begin(), resolved.modes.end(), [](const auto& m) {
+                return m.configuration.at("read_names").value(
+                    "counter_scope", std::string("mode")) == "barcode_combination";
+            });
+        const auto tile_capacity = combination_counter
+            ? p08_options.chunk_size : std::min<std::size_t>(2048, p08_options.chunk_size);
+        p08_tile_capacity = tile_capacity;
         auto process = [&](std::size_t worker, const SequencingBatch& source) {
             auto& state = states.at(worker);
             P08Result result;
+            auto& total = result.slice;
+            total.group_index=source.position().input_group_index;
+            for (const auto& empty : empty_mode_qc) total.modes.emplace_back(empty);
+            total.overlap.assign(contexts.size(), std::vector<std::uint64_t>(contexts.size(),0));
+            for (std::size_t begin=0; begin<source.size();) {
+            const auto end=begin+std::min(tile_capacity,source.size()-begin);
             auto cpu_start = p08_thread_cpu_seconds();
-            result.slice = process_chunk(source, 0, source.size(),
-                &state.input_qc, &state.mode_qc, &state.prepared_scratch);
+            auto slice = process_chunk(source, begin, end,
+                &state.input_qc, &state.mode_qc, &state.prepared_scratch,
+                &state.assay_workspaces);
             state.molecular_cpu += p08_thread_cpu_seconds() - cpu_start;
             cpu_start = p08_thread_cpu_seconds();
-            auto& slice = result.slice;
+            total.physical += slice.physical;
+            total.assigned += slice.assigned;
+            total.matched_none += slice.matched_none;
+            total.matched_one += slice.matched_one;
+            total.matched_multiple += slice.matched_multiple;
+            total.policy_rejected += slice.policy_rejected;
+            for (const auto& [key,value] : slice.outcomes) total.outcomes[key]+=value;
+            for (std::size_t mi=0;mi<contexts.size();++mi) {
+                total.modes[mi].matched+=slice.modes[mi].matched;
+                total.modes[mi].emitted+=slice.modes[mi].emitted;
+                for (const auto& [key,value]:slice.modes[mi].outcomes)
+                    total.modes[mi].outcomes[key]+=value;
+                for (std::size_t j=0;j<contexts.size();++j)
+                    total.overlap[mi][j]+=slice.overlap[mi][j];
+            }
             for (auto& [key, range] : slice.counter_ranges) {
                 range.next = bank.reserve(key, range.remaining);
                 ++result.counter_keys;
@@ -2623,7 +2667,9 @@ Json execute_serial(
             slice.outputs.swap(state.prepared_scratch);
             slice.counter_ranges.clear();
             state.output_cpu += p08_thread_cpu_seconds()-cpu_start;
-            cpu_start = p08_thread_cpu_seconds();
+            begin=end;
+            }
+            const auto cpu_start = p08_thread_cpu_seconds();
 
             std::size_t retained_capacity = 0, retained_destinations = 0;
             for (std::size_t mi=0; mi<contexts.size(); ++mi) {
@@ -5032,6 +5078,9 @@ Json execute_serial(
         parallel["shared_cram_output_codecs"] = false;
         parallel["fastq_input_backend"] = "automatic_BGZF_or_zlib";
         parallel["deferred_fastq_decoding"] = p08_options.defer_fastq_decode;
+        parallel["worker_preparation_tile_bundles"] = p08_tile_capacity;
+        parallel["recycled_assay_workspace"] = true;
+        parallel["move_retained_output_reads"] = true;
         parallel["cell_reduction_workers"] = std::min<std::size_t>(32,total_threads-codec_workers);
         report["partition_retirement_policy"] = "finalize_only";
         if (multimode)

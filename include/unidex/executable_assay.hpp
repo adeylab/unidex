@@ -150,6 +150,13 @@ struct AssayResult {
 };
 
 
+ // One workspace per mode per processing worker. The returned result is
+ // valid until this workspace is evaluated again.
+struct AssayWorkspace {
+    AssayResult result;
+    AssayResult spare;
+};
+
 class ExecutableAssay {
 
 public:
@@ -166,19 +173,28 @@ public:
         const SequencingBundleView& bundle
     ) const;
 
+    AssayResult& process_reusable(
+        const SequencingBundleView& bundle,
+        AssayWorkspace& workspace
+    ) const;
+
     const CompiledAssayDefinition&
         definition() const noexcept;
 
 private:
 
     template <typename RecordLookup>
-    AssayResult process_impl(
+    void process_impl(
         std::uint64_t ordinal,
         const std::string& identity,
-        const RecordLookup& lookup
+        const RecordLookup& lookup,
+        AssayResult& result,
+        AssayResult* spare
     ) const;
 
     CompiledAssayDefinition definition_;
+    std::vector<std::size_t> metadata_streams_, barcode_streams_,
+        barcode_components_, output_streams_;
 };
 
 

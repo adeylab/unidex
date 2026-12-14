@@ -68,6 +68,9 @@ public:
         const AssayResult& result
     ) const;
 
+    // QC must observe the retained reads before this ownership transfer.
+    PreparedOutput prepare_moving_reads(AssayResult& result) const;
+
     // Assign final names and validate completed records.
     // Does not modify global counter state.
 
@@ -93,6 +96,8 @@ public:
     partition_roles() const noexcept;
 
 private:
+
+    PreparedOutput prepare_impl(const AssayResult& result, AssayResult* movable) const;
 
     enum class TagSource {
         Barcode,
