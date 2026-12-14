@@ -1050,6 +1050,19 @@ int main(int argc, char** argv)
 
                 nlohmann::json report;
 
+                using P08JCliClock =
+                    std::chrono::steady_clock;
+
+                const auto p08j_cli_execute_start =
+                    P08JCliClock::now();
+
+                auto p08j_cli_elapsed =
+                    [](const auto& start) {
+                        return std::chrono::duration<double>(
+                            P08JCliClock::now() - start
+                        ).count();
+                    };
+
                 try {
 
                     report =
@@ -1075,6 +1088,12 @@ int main(int argc, char** argv)
 
                     throw;
                 }
+
+                const double p08j_cli_execute_seconds =
+                    p08j_cli_elapsed(p08j_cli_execute_start);
+
+                const auto p08j_cli_reporting_start =
+                    P08JCliClock::now();
 
                 // Run post-publication reporting.
 
@@ -1137,8 +1156,47 @@ int main(int argc, char** argv)
                     };
                 }
 
+                const double p08j_cli_reporting_seconds =
+                    p08j_cli_elapsed(p08j_cli_reporting_start);
+
+                const auto p08j_cli_report_write_start =
+                    P08JCliClock::now();
+
                 std::cout
                     << report.dump(4)
+                    << '\n';
+
+                std::cout.flush();
+
+                const double p08j_cli_report_write_seconds =
+                    p08j_cli_elapsed(
+                        p08j_cli_report_write_start
+                    );
+
+                nlohmann::json p08j_cli_timing = {
+                    {
+                        "execute_serial_seconds",
+                        p08j_cli_execute_seconds
+                    },
+                    {
+                        "post_execution_reporting_seconds",
+                        p08j_cli_reporting_seconds
+                    },
+                    {
+                        "final_report_write_seconds",
+                        p08j_cli_report_write_seconds
+                    },
+                    {
+                        "cli_execute_block_seconds",
+                        p08j_cli_elapsed(
+                            p08j_cli_execute_start
+                        )
+                    }
+                };
+
+                std::cerr
+                    << "P08J_CLI_TIMING_JSON="
+                    << p08j_cli_timing.dump()
                     << '\n';
 
                 return EXIT_SUCCESS;

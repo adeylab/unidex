@@ -23,6 +23,7 @@ struct Stats {
 };
 inline thread_local Stats statistics;
 inline thread_local bool active=false;
+inline thread_local bool adapter_enabled=true;
 class Scope {
     bool previous_;
 public:
@@ -163,7 +164,7 @@ inline const ReadParseResult* prefix(const std::shared_ptr<const JointReadParser
 inline const std::vector<AdapterMatch>* adapter(const std::shared_ptr<const AdapterMatcher>& matcher,
     std::string_view remaining)
 {
-    if(!active) return nullptr;
+    if(!active || !adapter_enabled) return nullptr;
     thread_local std::vector<std::unique_ptr<AdapterCache>> caches;
     thread_local std::size_t cursor=0;
     auto& c=get_cache(caches,cursor,matcher,adapter_bound);

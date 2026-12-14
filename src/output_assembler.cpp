@@ -477,8 +477,26 @@ PreparedOutput OutputAssembler::prepare_moving_reads(AssayResult& result) const
     return prepare_impl(result, &result);
 }
 
+bool OutputAssembler::stable_barcode_metadata() const
+{
+    for (const auto& role : identity_roles_)
+        if (resolver_.default_representation(role) == BarcodeRepresentation::ObservedSequence)
+            return false;
+    for (const auto& tag : tags_)
+        if (tag.representation == BarcodeRepresentation::ObservedSequence)
+            return false;
+    return true;
+}
+
+PreparedOutput OutputAssembler::prepare_metadata(const AssayResult& result) const
+{
+    if (!stable_barcode_metadata())
+        throw std::logic_error("Observed barcode representation is not a stable output plan");
+    return prepare_impl(result, nullptr, true);
+}
+
 PreparedOutput OutputAssembler::prepare_impl(
-    const AssayResult& result, AssayResult* movable
+    const AssayResult& result, AssayResult* movable, bool metadata_only
 ) const
 {
     if (!result.assigned()) {
@@ -506,7 +524,7 @@ PreparedOutput OutputAssembler::prepare_impl(
 
     auto& assembled = prepared.assembled;
 
-    prepared.original_name = result.identity;
+    if (!metadata_only) prepared.original_name = result.identity;
 
     assembled.mode = mode_;
 
@@ -627,7 +645,10 @@ PreparedOutput OutputAssembler::prepare_impl(
         OutputRecord record;
 
 
-        if (movable) {
+        if (metadata_only) {
+            // Read presence/layout is still validated. Sequence, quality,
+            // and dynamic read names are validated on every emitted record.
+        } else if (movable) {
             auto& source = movable->output_reads.at(read);
             record.sequence = std::move(source.sequence);
             record.qualities = std::move(source.qualities);
@@ -673,6 +694,31 @@ PreparedOutput OutputAssembler::prepare_impl(
 }
 
 
+std::string OutputAssembler::render_output_name(const PreparedOutput& prepared,
+    std::uint64_t counter, std::string_view original_name) const
+{
+    if (!counter) throw std::invalid_argument("Output counter must be one-based");
+    const auto& assembled=prepared.assembled;
+    const auto counter_text = std::to_string(counter);
+    auto name = name_template_->render_lookup(
+        [&](std::string_view key) -> std::string_view {
+            if (key == "barcodes") return prepared.formatted_barcodes;
+            if (key == "counter") return counter_text;
+            if (key == "original_name") return original_name;
+            if (key == "mode") return mode_;
+            if (key == "run") return run_;
+            if (key == "sample") return assembled.sample;
+            throw std::logic_error("Unknown compiled output name placeholder");
+        });
+
+    for (const auto& role : annotation_roles_) {
+        name += annotation_separator_;
+        name += assembled.tier_samples.at(role);
+    }
+
+    return name;
+}
+
 AssembledOutput OutputAssembler::finalize(
     PreparedOutput prepared,
     std::uint64_t counter
@@ -706,22 +752,7 @@ AssembledOutput OutputAssembler::finalize(
 
     assembled.counter = counter;
 
-    const auto counter_text = std::to_string(assembled.counter);
-    auto name = name_template_->render_lookup(
-        [&](std::string_view key) -> std::string_view {
-            if (key == "barcodes") return prepared.formatted_barcodes;
-            if (key == "counter") return counter_text;
-            if (key == "original_name") return prepared.original_name;
-            if (key == "mode") return mode_;
-            if (key == "run") return run_;
-            if (key == "sample") return assembled.sample;
-            throw std::logic_error("Unknown compiled output name placeholder");
-        });
-
-    for (const auto& role : annotation_roles_) {
-        name += annotation_separator_;
-        name += assembled.tier_samples.at(role);
-    }
+    auto name = render_output_name(prepared, counter, prepared.original_name);
 
     assembled.bundle.first.name = name;
 

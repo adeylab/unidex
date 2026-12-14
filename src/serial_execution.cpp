@@ -6,6 +6,7 @@
 #include "unidex/p08_counter_bank.hpp"
 #include "unidex/p08_cell_reduce.hpp"
 #include "unidex/p08_transition_cache.hpp"
+#include "unidex/p08_dense_plan.hpp"
 #include "unidex/fastq_format.hpp"
 #include <htslib/thread_pool.h>
 #include "unidex/parallel_fastq_emitter.hpp"
@@ -13,6 +14,8 @@
 #include "unidex/notifications.hpp"
 #include "unidex/read_architecture.hpp"
 #include <atomic>
+#include <cstdlib>
+#include <limits>
 #include <optional>
 
 #include <algorithm>
@@ -51,6 +54,45 @@ using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
 namespace fs = std::filesystem;
+
+// P08J: development-only scheduling override.
+// Unset preserves the existing allocation.
+// Overrides may only reduce the default allocation.
+std::size_t p08j_reduced_allocation(
+    const char* name,
+    std::size_t fallback
+)
+{
+    const char* raw = std::getenv(name);
+
+    if (!raw) return fallback;
+
+    const std::string value(raw);
+
+    if (value.empty() ||
+        value.find_first_not_of("0123456789")
+            != std::string::npos)
+    {
+        throw std::runtime_error(
+            std::string("Invalid P08J allocation: ") + name
+        );
+    }
+
+    const auto parsed = std::stoull(value);
+
+    if (parsed == 0 || parsed > fallback)
+    {
+        throw std::runtime_error(
+            std::string("P08J allocation outside permitted range: ")
+            + name + "=" + value
+            + "; maximum=" + std::to_string(fallback)
+        );
+    }
+
+    return static_cast<std::size_t>(parsed);
+}
+
+
 
 
 double elapsed(Clock::time_point start)
@@ -610,6 +652,11 @@ Json execute_serial(
 )
 {
     const auto start = Clock::now();
+
+    Json p08j_timing = Json::object();
+
+    double p08j_pipeline_setup_seconds = 0.0;
+    double p08j_pipeline_seconds = 0.0;
 
     auto resolved =
         resolve_configuration(merged);
@@ -1462,6 +1509,8 @@ Json execute_serial(
 
     const auto processing_start = Clock::now();
 
+    p08j_timing["startup_seconds"] = elapsed(start);
+
     ManifestBundle input;
 
     bool reached_eof = false;
@@ -1718,6 +1767,25 @@ Json execute_serial(
     };
 
 
+    struct P08CellPlan {
+        const PreparedOutput metadata;
+        const bool combination_counter;
+        std::atomic<std::uint64_t> emissions{0};
+        P08CellPlan(PreparedOutput p, bool combination)
+            : metadata(std::move(p)), combination_counter(combination) {}
+    };
+    struct P08ReadPayload {
+        std::string sequence;
+        std::optional<std::vector<std::uint8_t>> qualities;
+    };
+    struct P08CompactOutput {
+        std::size_t mode_index;
+        P08CellPlan* plan;
+        std::string original_name;
+        P08ReadPayload first;
+        std::optional<P08ReadPayload> second;
+    };
+
     struct SliceCounterRange {
 
         std::uint64_t next = 0;
@@ -1759,6 +1827,7 @@ Json execute_serial(
         SliceCounterRanges counter_ranges;
 
         std::vector<SliceOutput> outputs;
+        std::vector<P08CompactOutput> compact_outputs;
     };
 
 
@@ -1891,6 +1960,37 @@ Json execute_serial(
     double p08_cell_reduction_wall_seconds = 0;
     std::size_t p08_tile_capacity = 0;
     p08memo::Stats p08_memo_stats;
+    // Compile finite identity domains once, using exact canonical identities
+    // and the actual allowed metadata values from the compiled assay. Refuse
+    // observed display representations, unbounded metadata and oversized
+    // products. The qualified generic path remains available for every mode.
+    std::vector<std::unique_ptr<P08DensePlanTable<P08CellPlan>>> p08_plans(contexts.size());
+    std::size_t p08_plan_slots=0, p08_plan_modes=0, p08_plans_created=0;
+    std::uint64_t p08_compact_bundles=0;
+    constexpr std::size_t max_plan_slots=2000000;
+    if (p08_enabled) for (std::size_t mi=0;mi<contexts.size();++mi) {
+        const auto& context=*contexts[mi];
+        if (!context.assembler.stable_barcode_metadata()) continue;
+        P08DenseIdentity codec;
+        bool eligible=true;
+        for (const auto& [role, barcode]:resolved.modes.at(mi).barcodes) {
+            P08DenseIdentity::Values values;
+            if (barcode.source_type=="sequence" && barcode.whitelist) {
+                for (const auto& e:barcode.whitelist->entries)
+                    values.emplace_back(e.matching_sequence,e.canonical_sequence);
+            } else {
+                for (const auto& b:context.assay.definition().metadata_barcodes)
+                    if (b.role==role) for (const auto& v:b.allowed_values) values.emplace_back(v,v);
+            }
+            if (!codec.add_role(role,std::move(values),max_plan_slots-p08_plan_slots)) {
+                eligible=false;break;
+            }
+        }
+        if (eligible && codec.size()<=max_plan_slots-p08_plan_slots) {
+            p08_plan_slots+=codec.size();++p08_plan_modes;
+            p08_plans[mi]=std::make_unique<P08DensePlanTable<P08CellPlan>>(std::move(codec));
+        }
+    }
 
     auto process_chunk =
         [&](const SequencingBatch& source,
@@ -1899,7 +1999,8 @@ Json execute_serial(
             RunInputQc* persistent_input_qc,
             std::vector<ModeQc>* persistent_mode_qc,
                 std::vector<SliceOutput>* persistent_outputs,
-                std::vector<AssayWorkspace>* persistent_assays = nullptr) -> ProcessedSlice
+                std::vector<AssayWorkspace>* persistent_assays = nullptr,
+                std::vector<P08CompactOutput>* persistent_compact = nullptr) -> ProcessedSlice
     {
         ProcessedSlice slice;
 
@@ -1926,7 +2027,9 @@ Json execute_serial(
         );
 
         if (persistent_outputs) slice.outputs.swap(*persistent_outputs);
-        slice.outputs.reserve(end - begin);
+        if (persistent_compact) slice.compact_outputs.swap(*persistent_compact);
+        if (persistent_compact && p08_plan_modes) slice.compact_outputs.reserve(end-begin);
+        if (!persistent_compact || p08_plan_modes!=contexts.size()) slice.outputs.reserve(end-begin);
 
         const auto& group =
             manifest.groups.at(
@@ -2178,6 +2281,39 @@ Json execute_serial(
                 // ownership; QC must see the intact reads before transfer.
                 if (persistent_assays)
                     persistent_mode_qc->at(mode_index).observe_emission(result);
+                if (persistent_compact && p08_plans[mode_index]) {
+                    auto& plans=*p08_plans[mode_index];
+                    const auto id=plans.codec().encode([&](const std::string& role)->std::string_view {
+                        return result.barcodes.at(role).matching_sequence;
+                    });
+                    auto& plan=plans.get(id,[&]{
+                        auto metadata=context.assembler.prepare_metadata(result);
+                        if (metadata.assembled.barcode_identity!=plans.codec().decode(id))
+                            throw std::logic_error("Compiled identity differs from canonical output identity");
+                        return std::make_unique<P08CellPlan>(std::move(metadata),
+                            context.assembler.counter_scope()==CounterScope::BarcodeCombination);
+                    });
+                    // Retain all input-specific identity checks and perform
+                    // layout validation even on a previously compiled plan.
+                    if (context.retire_by_pcr) {
+                        const auto& pcr=result.barcodes.at("PCR");
+                        if (!pcr.metadata || pcr.matching_sequence!=identifier)
+                            throw std::runtime_error("Partition PCR metadata disagrees with physical input identity");
+                    }
+                    const bool paired=context.writer_options.layout==OutputLayout::PairedEnd;
+                    if (result.output_reads.size()!=(paired?2U:1U))
+                        throw std::runtime_error("Unexpected compact output read count");
+                    auto payload=[&](const char* read){
+                        auto& r=result.output_reads.at(read);
+                        return P08ReadPayload{std::move(r.sequence),std::move(r.qualities)};
+                    };
+                    P08CompactOutput item{mode_index,&plan,std::move(result.identity),payload("R1"),std::nullopt};
+                    if (paired) item.second=payload("R2");
+                    if (!plan.combination_counter) ++slice.counter_ranges[plan.metadata.counter_key].remaining;
+                    slice.compact_outputs.push_back(std::move(item));
+                    ++local.emitted;
+                    continue;
+                }
                 auto prepared = persistent_assays
                     ? context.assembler.prepare_moving_reads(result)
                     : context.assembler.prepare(result);
@@ -2441,6 +2577,9 @@ Json execute_serial(
 
 
     if (p08_enabled) {
+
+        const auto p08j_setup_start = Clock::now();
+
         // A whole chunk stays on one processing worker from recognition
         // through QC, counter reservation, formatting and compression.
         // Independent input teams read all streams concurrently.
@@ -2449,11 +2588,66 @@ Json execute_serial(
             p08_groups.size(),
             std::max<std::size_t>(1, available / (3 * p08_streams))
         );
-        const auto readers = p08_options.reader_teams * p08_streams;
+        // P08J08: bounded single-stream CRAM scheduling.
+        // Preserve the legacy scheduler for controlled comparisons.
+
+        const char* legacy_scheduler_env =
+            std::getenv("UNIDEX_P08_CRAM_LEGACY_SCHEDULER");
+
+        const bool legacy_scheduler =
+            legacy_scheduler_env
+            && std::string(legacy_scheduler_env) == "1";
+
+        // Apply the balanced scheduler only when the legacy
+        // policy would allocate excessive CRAM reader concurrency.
+        const auto balanced_reader_cap =
+            std::max<std::size_t>(1, total_threads / 8);
+
+        const bool p08j_balanced_cram =
+            manifest.format == "cram"
+            && p08_streams == 1
+            && !legacy_scheduler
+            && p08_options.reader_teams > balanced_reader_cap;
+
+        if (p08j_balanced_cram) {
+
+            p08_options.reader_teams =
+                std::min<std::size_t>(
+                    p08_options.reader_teams,
+                    std::max<std::size_t>(
+                        1, total_threads / 8
+                    )
+                );
+        }
+
+        p08_options.reader_teams =
+            p08j_reduced_allocation(
+                "UNIDEX_P08_READER_TEAMS",
+                p08_options.reader_teams
+            );
+
+        const auto readers =
+            p08_options.reader_teams * p08_streams;
         // Dedicated physical writers, not extra application threads.
         const auto remaining = available - readers;
         p08_writer_threads = std::min({std::size_t{8}, total_threads/8,
             (partition_options.maximum_open_files>1 ? partition_options.maximum_open_files-1 : 0), remaining-1});
+        if (p08j_balanced_cram) {
+
+            p08_writer_threads =
+                std::min<std::size_t>(
+                    p08_writer_threads,
+                    std::max<std::size_t>(
+                        1, total_threads / 16
+                    )
+                );
+        }
+
+        p08_writer_threads = p08j_reduced_allocation(
+            "UNIDEX_P08_WRITER_THREADS",
+            p08_writer_threads
+        );
+
         // Low physical fan-in benefits from block-parallel BGZF inflation.
         // HTSlib BGZF may create one I/O helper per attached handle; reserve
         // that capacity even if a stream falls back to ordinary gzip.
@@ -2515,6 +2709,7 @@ Json execute_serial(
             std::vector<std::map<PartitionIdentity, P08Buffer>> buffers;
             std::vector<std::unique_ptr<FastqFragmentEncoder>> encoders;
             std::vector<SliceOutput> prepared_scratch;
+            std::vector<P08CompactOutput> compact_scratch;
             std::vector<AssayWorkspace> assay_workspaces;
             p08memo::Stats memo_stats;
             double molecular_cpu = 0, output_cpu = 0, encoding_cpu = 0;
@@ -2551,16 +2746,17 @@ Json execute_serial(
         // assignment and formatting before touching the next tile, while
         // keeping the original chunk-level compression and physical I/O.
         // High-cardinality counter scopes retain whole-chunk coalescing.
-        const bool combination_counter = std::any_of(
-            resolved.modes.begin(), resolved.modes.end(), [](const auto& m) {
-                return m.configuration.at("read_names").value(
-                    "counter_scope", std::string("mode")) == "barcode_combination";
-            });
+        bool combination_counter=false;
+        for (std::size_t mi=0;mi<contexts.size();++mi)
+            if (!p08_plans[mi] && contexts[mi]->assembler.counter_scope()==CounterScope::BarcodeCombination)
+                combination_counter=true;
         const auto tile_capacity = combination_counter
             ? p08_options.chunk_size : std::min<std::size_t>(2048, p08_options.chunk_size);
         p08_tile_capacity = tile_capacity;
         auto process = [&](std::size_t worker, const SequencingBatch& source) {
             auto& state = states.at(worker);
+            // P08H prefix caching was beneficial; adapter caching was not.
+            p08memo::adapter_enabled=false;
             P08Result result;
             auto& total = result.slice;
             total.group_index=source.position().input_group_index;
@@ -2571,7 +2767,7 @@ Json execute_serial(
             auto cpu_start = p08_thread_cpu_seconds();
             auto slice = process_chunk(source, begin, end,
                 &state.input_qc, &state.mode_qc, &state.prepared_scratch,
-                &state.assay_workspaces);
+                &state.assay_workspaces, &state.compact_scratch);
             state.molecular_cpu += p08_thread_cpu_seconds() - cpu_start;
             cpu_start = p08_thread_cpu_seconds();
             total.physical += slice.physical;
@@ -2656,6 +2852,61 @@ Json execute_serial(
                         context.writer_options.fastq.missing_quality_fill);
                 ++buffer.bundles;
             }
+            for (auto& output:slice.compact_outputs) {
+                const auto mi=output.mode_index;
+                const auto& context=*contexts.at(mi);
+                auto& local=state.counts.at(mi);
+                auto& plan=*output.plan;
+                const auto& assembled=plan.metadata.assembled;
+                // The numeric cell count is also the one-based counter for
+                // barcode-combination scope. Run/mode counters use the same
+                // original reservation bank as any generic-mode emissions.
+                const auto emitted_in_cell=p08_increment_emissions(plan.emissions);
+                auto counter=emitted_in_cell;
+                if (plan.combination_counter) {
+                    ++result.counter_keys;++result.counters;
+                } else {
+                    auto& range=slice.counter_ranges.at(plan.metadata.counter_key);
+                    if (!range.remaining || !range.next) throw std::logic_error("Compact output counter range exhausted");
+                    counter=range.next;if (--range.remaining) ++range.next;
+                }
+                auto& buffers=state.buffers.at(mi);
+                auto [it,inserted]=buffers.try_emplace(assembled.partition_key);
+                auto& buffer=it->second;
+                if (inserted) {
+                    buffer.destination=context.router.route(assembled);
+                    buffer.partition_values=assembled.partition_values;
+                } else if (buffer.partition_values!=assembled.partition_values) {
+                    const auto observed=context.router.route(assembled);
+                    if (observed.identity!=buffer.destination.identity
+                        || observed.files!=buffer.destination.files
+                        || observed.layout!=buffer.destination.layout
+                        || observed.format!=buffer.destination.format
+                        || observed.mode!=buffer.destination.mode)
+                        throw std::runtime_error("Inconsistent cached compact output destination");
+                }
+                if (buffer.destination.format!=OutputFormat::Fastq
+                    || (buffer.destination.layout==OutputLayout::PairedEnd)!=output.second.has_value())
+                    throw std::logic_error("Compact FASTQ layout mismatch");
+                auto name=context.assembler.render_output_name(plan.metadata,counter,output.original_name);
+                const std::uint64_t nrecords=output.second?2:1;
+                const auto nbases=output.first.sequence.size()+(output.second?output.second->sequence.size():0);
+                auto append=[&](std::string& dest,P08ReadPayload& payload) {
+                    OutputRecord record;
+                    record.name=name;
+                    record.sequence=std::move(payload.sequence);
+                    record.qualities=std::move(payload.qualities);
+                    // FASTQ does not serialize alignment tags. Their original
+                    // resolution/validation took place in the immutable plan.
+                    // append_fastq_record validates every name, base and Phred.
+                    append_fastq_record(dest,record,context.writer_options.fastq.missing_quality_fill);
+                };
+                append(buffer.first,output.first);
+                if (output.second) append(buffer.second,*output.second);
+                ++buffer.bundles;++result.bundles;
+                result.records+=nrecords;result.bases+=nbases;
+                local.records+=nrecords;local.bases+=nbases;
+            }
             for (const auto& [key, range] : slice.counter_ranges) {
                 (void)key;
                 if (range.remaining)
@@ -2668,6 +2919,8 @@ Json execute_serial(
             // only byte buffers and accounting are carried beyond this point.
             slice.outputs.clear();
             slice.outputs.swap(state.prepared_scratch);
+            slice.compact_outputs.clear();
+            slice.compact_outputs.swap(state.compact_scratch);
             slice.counter_ranges.clear();
             state.output_cpu += p08_thread_cpu_seconds()-cpu_start;
             begin=end;
@@ -2859,7 +3112,26 @@ Json execute_serial(
                   << p08_options.processing_workers << " processing workers, "
                   << codec_workers << " codec workers, one coordinator; "
                   << p08_options.chunk_size << " bundles/chunk\n";
-        p08_stats = run_p08_chunks<P08Result>(p08_groups, p08_options, process, consume);
+        p08j_pipeline_setup_seconds =
+            elapsed(p08j_setup_start);
+
+        const auto p08j_pipeline_start = Clock::now();
+
+        p08_stats = run_p08_chunks<P08Result>(
+            p08_groups, p08_options, process, consume
+        );
+
+        p08j_pipeline_seconds =
+            elapsed(p08j_pipeline_start);
+
+        p08j_timing["pipeline_setup_seconds"] =
+            p08j_pipeline_setup_seconds;
+
+        p08j_timing["persistent_pipeline_seconds"] =
+            p08j_pipeline_seconds;
+
+        p08j_timing["processing_elapsed_at_pipeline_exit_seconds"] =
+            elapsed(processing_start);
         // Readers are joined. Release the BGZF pool before later validation.
         p08_options.readers.fastq.codec_pool.reset();
         if (batch_writer) {
@@ -2902,9 +3174,34 @@ Json execute_serial(
         const auto cell_reduce_start=Clock::now();
         for (std::size_t mi=0;mi<contexts.size();++mi) {
             auto& context=*contexts[mi];
-            std::vector<const P08CellCounts*> inputs;
-            for (const auto& state:states) inputs.push_back(&state.counts[mi].cell_counts);
-            context.cell_counts=p08_reduce_cells(inputs,std::min<std::size_t>(32,total_threads-codec_workers));
+            if (p08_plans[mi]) {
+                std::uint64_t total=0;
+                p08_plans[mi]->visit([&](std::size_t, const P08CellPlan& plan) {
+                    ++p08_plans_created;
+                    const auto count=plan.emissions.load(std::memory_order_relaxed);
+                    if (!count) return;
+                    const auto& metadata=plan.metadata.assembled;
+                    // Mixed-radix identities are ordered by the complete
+                    // original identity. Ordered insertion preserves the
+                    // original deterministic cell count serialization.
+                    context.cell_counts.emplace_hint(context.cell_counts.end(),metadata.barcode_identity,count);
+                    total+=count;
+                    if (context.sample_counts_enabled) context.sample_counts[metadata.sample]+=count;
+                    if (context.tier_counts_enabled) {
+                        for (auto first=metadata.tier_samples.begin();first!=metadata.tier_samples.end();++first) {
+                            context.tier_counts.at(first->first).at(first->second)+=count;
+                            for (auto second=std::next(first);second!=metadata.tier_samples.end();++second)
+                                context.tier_pair_counts.at({first->first,second->first})[{first->second,second->second}]+=count;
+                        }
+                    }
+                });
+                if (total!=context.emitted) throw std::logic_error("Compact plan emission accounting mismatch");
+                p08_compact_bundles+=total;
+            } else {
+                std::vector<const P08CellCounts*> inputs;
+                for (const auto& state:states) inputs.push_back(&state.counts[mi].cell_counts);
+                context.cell_counts=p08_reduce_cells(inputs,std::min<std::size_t>(32,total_threads-codec_workers));
+            }
             if (!multimode) cell_counts=context.cell_counts;
             else for (const auto& [identity,count]:context.cell_counts) {
                 auto scoped=identity; scoped.insert(scoped.begin(),context.name);
@@ -4397,6 +4694,16 @@ Json execute_serial(
     const double processing_seconds =
         elapsed(processing_start);
 
+    const auto p08j_accounting_start = Clock::now();
+
+    if (p08_enabled) {
+        p08j_timing["post_pipeline_processing_seconds"] =
+            processing_seconds
+            - p08j_timing.at(
+                "processing_elapsed_at_pipeline_exit_seconds"
+              ).get<double>();
+    }
+
     std::uint64_t accounted = 0;
 
     for (const auto& [status, count] : outcomes) {
@@ -4460,6 +4767,9 @@ Json execute_serial(
     std::cerr
         << "UniDex: validating staged outputs\n";
 
+    p08j_timing["accounting_and_cells_seconds"] =
+        elapsed(p08j_accounting_start);
+
     const auto validation_start = Clock::now();
 
     // P08 direct fragment output uses independent positional rereads of
@@ -4470,6 +4780,11 @@ Json execute_serial(
 
     validation_seconds =
         elapsed(validation_start);
+
+    p08j_timing["output_validation_seconds"] =
+        validation_seconds;
+
+    const auto p08j_report_start = Clock::now();
 
     Json report = {
 
@@ -4672,11 +4987,16 @@ Json execute_serial(
         }}
     };
 
+    const auto p08j_cell_write_start = Clock::now();
+
     write_json(
         partitions.staging_directory()
             / "_unidex_cell_counts.json",
         cells
     );
+
+    p08j_timing["cell_json_write_seconds"] =
+        elapsed(p08j_cell_write_start);
 
     if (multimode) {
 
@@ -5084,6 +5404,12 @@ Json execute_serial(
         parallel["fastq_input_backend"] = "automatic_BGZF_or_zlib";
         parallel["deferred_fastq_decoding"] = p08_options.defer_fastq_decode;
         parallel["worker_preparation_tile_bundles"] = p08_tile_capacity;
+        parallel["compact_plan_modes"] = p08_plan_modes;
+        parallel["compact_plan_slots"] = p08_plan_slots;
+        parallel["compact_plans_created"] = p08_plans_created;
+        parallel["compact_plan_emitted_bundles"] = p08_compact_bundles;
+        parallel["adapter_memoization_enabled"] = false;
+        parallel["counter_reservation_semantics"] = "range_for_generic_or_run_mode;atomic_cell_increment_for_compact_combination";
         parallel["recycled_assay_workspace"] = true;
         parallel["memoized_prefix_hits"] = p08_memo_stats.prefix_hits;
         parallel["memoized_prefix_misses"] = p08_memo_stats.prefix_misses;
@@ -5131,7 +5457,15 @@ Json execute_serial(
         timing["output_coordinator_reduction_seconds"] = relaxed_output_reduction_seconds;
     }
 
+    p08j_timing["execution_report_seconds"] =
+        elapsed(p08j_report_start)
+        - p08j_timing.at(
+            "cell_json_write_seconds"
+          ).get<double>();
+
     // Archive universal molecular QC.
+
+    const auto p08j_qc_build_start = Clock::now();
 
     Json molecular_qc = {
 
@@ -5240,11 +5574,19 @@ Json execute_serial(
             std::move(detail);
     }
 
+    p08j_timing["molecular_qc_build_seconds"] =
+        elapsed(p08j_qc_build_start);
+
+    const auto p08j_qc_write_start = Clock::now();
+
     write_json(
         partitions.staging_directory()
             / "_unidex_qc.json",
         molecular_qc
     );
+
+    p08j_timing["molecular_qc_write_seconds"] =
+        elapsed(p08j_qc_write_start);
 
     report["qc_file"] = "_unidex_qc.json";
 
@@ -5258,18 +5600,28 @@ Json execute_serial(
     report["publication_condition"] =
         "Complete only with a validated, published output manifest";
 
+    const auto p08j_execution_write_start = Clock::now();
+
     write_json(
         partitions.staging_directory()
             / "_unidex_execution_summary.json",
         report
     );
 
+    p08j_timing["execution_json_write_seconds"] =
+        elapsed(p08j_execution_write_start);
+
     std::cerr
         << "UniDex: publishing validated output\n";
 
     try {
 
+        const auto p08j_publication_start = Clock::now();
+
         partitions.publish();
+
+        p08j_timing["publication_seconds"] =
+            elapsed(p08j_publication_start);
 
     } catch (...) {
 
@@ -5289,6 +5641,31 @@ Json execute_serial(
         }
 
         throw;
+    }
+
+    if (p08_enabled) {
+
+        p08j_timing["function_seconds"] =
+            elapsed(start);
+
+        p08j_timing["processing_seconds"] =
+            processing_seconds;
+
+        p08j_timing["reader_teams"] =
+            p08_options.reader_teams;
+
+        p08j_timing["reader_threads"] =
+            p08_stats.reader_threads;
+
+        p08j_timing["processing_workers"] =
+            p08_options.processing_workers;
+
+        p08j_timing["writer_threads"] =
+            p08_writer_threads;
+
+        std::cerr << "P08J_TIMING_JSON="
+                  << p08j_timing.dump()
+                  << '\n';
     }
 
     return report;

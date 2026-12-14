@@ -71,6 +71,14 @@ public:
     // QC must observe the retained reads before this ownership transfer.
     PreparedOutput prepare_moving_reads(AssayResult& result) const;
 
+    // Only valid for compiled stable-identity FASTQ plans. This object has
+    // no retained sequence and must never be passed to a record writer.
+    bool stable_barcode_metadata() const;
+    PreparedOutput prepare_metadata(const AssayResult& result) const;
+    std::string render_output_name(const PreparedOutput& prepared,
+        std::uint64_t counter, std::string_view original_name) const;
+    CounterScope counter_scope() const noexcept { return counter_scope_; }
+
     // Assign final names and validate completed records.
     // Does not modify global counter state.
 
@@ -97,7 +105,7 @@ public:
 
 private:
 
-    PreparedOutput prepare_impl(const AssayResult& result, AssayResult* movable) const;
+    PreparedOutput prepare_impl(const AssayResult& result, AssayResult* movable, bool metadata_only = false) const;
 
     enum class TagSource {
         Barcode,
