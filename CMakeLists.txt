@@ -331,3 +331,14 @@ target_link_libraries(
     unidex_bundle_codec_benchmark
     PRIVATE unidex_core
 )
+
+
+# P10 development-only output replay benchmark.
+add_executable(unidex_p10_output_replay
+    benchmarks/p10_output_replay.cpp
+)
+
+target_link_libraries(
+    unidex_p10_output_replay
+    PRIVATE unidex_core
+)

@@ -1,3 +1,4 @@
+#include "unidex/p10_emission_capture.hpp"
 #include "unidex/serial_execution.hpp"
 #include "unidex/barcode_assessment.hpp"
 #include "unidex/ordered_pipeline.hpp"
@@ -2281,6 +2282,11 @@ Json execute_serial(
                 // ownership; QC must see the intact reads before transfer.
                 if (persistent_assays)
                     persistent_mode_qc->at(mode_index).observe_emission(result);
+#ifdef UNIDEX_P10_CAPTURE
+                unidex::p10::recorder().capture(
+                    mode_index, result, view
+                );
+#endif
                 if (persistent_compact && p08_plans[mode_index]) {
                     auto& plans=*p08_plans[mode_index];
                     const auto id=plans.codec().encode([&](const std::string& role)->std::string_view {
