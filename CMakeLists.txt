@@ -342,3 +342,13 @@ target_link_libraries(
     unidex_p10_output_replay
     PRIVATE unidex_core
 )
+
+
+add_executable(unidex_p10_output_scaling
+    benchmarks/p10_output_scaling.cpp
+)
+
+target_link_libraries(
+    unidex_p10_output_scaling
+    PRIVATE unidex_core
+)
