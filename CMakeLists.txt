@@ -70,6 +70,7 @@ add_library(
     src/ultima_discovery.cpp
     src/input_preflight.cpp
     src/serial_execution.cpp
+    src/resource_planner.cpp
     src/qc_collector.cpp
     src/output_record.cpp
     src/bundle_codec.cpp
@@ -168,6 +169,7 @@ if(BUILD_TESTING)
     add_executable(
         unidex_tests
         tests/unit/test_dependencies.cpp
+        tests/unit/test_resource_planner.cpp
         tests/unit/test_index_registry.cpp
         tests/unit/test_configuration.cpp
         tests/unit/test_resolved_configuration.cpp
