@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace unidex {
 
@@ -18,6 +20,15 @@ void append_fastq_record(
     const OutputRecord& record,
     std::optional<std::uint8_t>
         missing_quality_fill = std::nullopt
+);
+
+// Direct serialization without constructing an OutputRecord.
+void append_fastq_payload(
+    std::string& destination,
+    std::string_view name,
+    std::string_view sequence,
+    const std::optional<std::vector<std::uint8_t>>& qualities,
+    std::optional<std::uint8_t> missing_quality_fill
 );
 
 } // namespace unidex

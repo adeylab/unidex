@@ -2922,15 +2922,14 @@ Json execute_serial(
                 auto name=context.assembler.render_output_name(plan.metadata,counter,output.original_name);
                 const std::uint64_t nrecords=output.second?2:1;
                 const auto nbases=output.first.sequence.size()+(output.second?output.second->sequence.size():0);
-                auto append=[&](std::string& dest,P08ReadPayload& payload) {
-                    OutputRecord record;
-                    record.name=name;
-                    record.sequence=std::move(payload.sequence);
-                    record.qualities=std::move(payload.qualities);
-                    // FASTQ does not serialize alignment tags. Their original
-                    // resolution/validation took place in the immutable plan.
-                    // append_fastq_record validates every name, base and Phred.
-                    append_fastq_record(dest,record,context.writer_options.fastq.missing_quality_fill);
+                auto append=[&](std::string& dest,const P08ReadPayload& payload) {
+                    append_fastq_payload(
+                        dest,
+                        name,
+                        payload.sequence,
+                        payload.qualities,
+                        context.writer_options.fastq.missing_quality_fill
+                    );
                 };
                 append(buffer.first,output.first);
                 if (output.second) append(buffer.second,*output.second);

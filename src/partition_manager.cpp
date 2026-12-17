@@ -27,6 +27,107 @@ namespace fs = std::filesystem;
 
 namespace {
 
+constexpr unsigned char bgzf_terminal_block[28] = {
+    31,139,8,4,0,0,0,0,0,255,
+    6,0,66,67,2,0,27,0,
+    3,0,0,0,0,0,0,0,0,0
+};
+
+void append_bgzf_terminal_block(const fs::path& path)
+{
+    const int fd = ::open(
+        path.c_str(),
+        O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW
+    );
+
+    if (fd < 0)
+        throw std::system_error(
+            errno,
+            std::generic_category(),
+            "Cannot open BGZF output for finalization"
+        );
+
+    std::size_t offset = 0;
+
+    try {
+
+        while (offset < sizeof(bgzf_terminal_block)) {
+
+            const auto written = ::write(
+                fd,
+                bgzf_terminal_block + offset,
+                sizeof(bgzf_terminal_block) - offset
+            );
+
+            if (written < 0) {
+
+                if (errno == EINTR)
+                    continue;
+
+                throw std::system_error(
+                    errno,
+                    std::generic_category(),
+                    "Cannot append BGZF terminal block"
+                );
+            }
+
+            if (!written)
+                throw std::runtime_error(
+                    "BGZF terminal write made no progress"
+                );
+
+            offset += static_cast<std::size_t>(written);
+        }
+
+    } catch (...) {
+
+        ::close(fd);
+        throw;
+    }
+
+    if (::close(fd) != 0)
+        throw std::system_error(
+            errno,
+            std::generic_category(),
+            "Cannot close finalized BGZF output"
+        );
+}
+
+void verify_bgzf_terminal_block(const fs::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+
+    if (!input)
+        throw std::runtime_error(
+            "Cannot open finalized BGZF output"
+        );
+
+    input.seekg(
+        -static_cast<std::streamoff>(
+            sizeof(bgzf_terminal_block)
+        ),
+        std::ios::end
+    );
+
+    unsigned char observed[sizeof(bgzf_terminal_block)] {};
+
+    input.read(
+        reinterpret_cast<char*>(observed),
+        sizeof(observed)
+    );
+
+    if (!input
+        || std::memcmp(
+            observed,
+            bgzf_terminal_block,
+            sizeof(observed)
+        ) != 0)
+        throw std::runtime_error(
+            "Missing or invalid BGZF terminal block"
+        );
+}
+
+
 fs::path create_staging_directory(
     const fs::path& destination
 )
@@ -1176,9 +1277,16 @@ void PartitionManager::close_partition(
 
     if (partition.fragment_output) {
 
-        // Each fragment was written and closed during
-        // emission. Normal final output validation
-        // will verify the consolidated physical files.
+        // Fragment members contain data only. Append
+        // exactly one terminal BGZF member per file.
+        const auto& settings =
+            mode_options_.at(partition.destination.mode);
+
+        if (settings.fastq.bgzf) {
+
+            for (const auto& path : partition.staged_paths)
+                append_bgzf_terminal_block(path);
+        }
 
         partition.writer_closed = true;
 
@@ -1425,6 +1533,17 @@ void PartitionManager::validate_outputs(std::size_t workers)
         for (const auto& [key, partition] : partitions_) {
             (void)key;
             if (!parallel_fragment_writers_) {
+
+                const auto& settings =
+                    mode_options_.at(partition.destination.mode);
+
+                if (partition.destination.format == OutputFormat::Fastq
+                    && settings.fastq.bgzf) {
+
+                    for (const auto& path : partition.staged_paths)
+                        verify_bgzf_terminal_block(path);
+                }
+
                 const auto validation = validate_physical_output(partition.staged_paths,
                     partition.destination.format, partition.destination.layout, partition.bundles);
                 if (validation.records != partition.records)
@@ -1454,10 +1573,37 @@ void PartitionManager::validate_outputs(std::size_t workers)
             }
             if (bundles!=partition.bundles || records!=partition.records || offsets!=partition.parallel_offsets)
                 throw std::runtime_error("FASTQ range ledger accounting mismatch");
+            const auto& settings =
+                mode_options_.at(partition.destination.mode);
+
+            const std::uint64_t terminal_bytes =
+                settings.fastq.bgzf
+                    ? sizeof(bgzf_terminal_block)
+                    : 0;
+
             for (std::size_t i=0;i<partition.staged_paths.size();++i) {
+
                 const auto& path=partition.staged_paths[i];
-                if (!fs::is_regular_file(path) || fs::is_symlink(path) || fs::file_size(path)!=offsets[i])
-                    throw std::runtime_error("Staged FASTQ physical file extent mismatch");
+
+                if (offsets[i] >
+                    std::numeric_limits<std::uint64_t>::max()
+                        - terminal_bytes)
+                    throw std::overflow_error(
+                        "FASTQ physical file size overflow"
+                    );
+
+                const auto expected =
+                    offsets[i] + terminal_bytes;
+
+                if (!fs::is_regular_file(path)
+                    || fs::is_symlink(path)
+                    || fs::file_size(path)!=expected)
+                    throw std::runtime_error(
+                        "Staged FASTQ physical file extent mismatch"
+                    );
+
+                if (settings.fastq.bgzf)
+                    verify_bgzf_terminal_block(path);
             }
         }
         if (parallel_fragment_writers_)

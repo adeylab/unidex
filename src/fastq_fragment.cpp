@@ -3,6 +3,9 @@
 #include <libdeflate.h>
 
 #include <limits>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace unidex {
@@ -147,6 +150,122 @@ struct FastqFragmentEncoder::Impl {
 
     libdeflate_compressor* compressor = nullptr;
 
+    bool bgzf = false;
+
+    std::string compression_buffer;
+
+    void encode_bgzf(
+        std::string_view data,
+        std::string& destination
+    )
+    {
+        constexpr std::size_t target = 63 * 1024;
+
+        const auto bound =
+            libdeflate_gzip_compress_bound(
+                compressor, target
+            );
+
+        compression_buffer.resize(bound);
+
+        destination.clear();
+
+        // Avoid repeated allocations during the
+        // accumulation of independently encoded blocks.
+        destination.reserve(data.size() / 2 + 4096);
+
+        auto encode_block = [&](
+            auto&& self,
+            std::string_view block
+        ) -> void {
+
+            const auto n =
+                libdeflate_gzip_compress(
+                    compressor,
+                    block.data(),
+                    block.size(),
+                    compression_buffer.data(),
+                    compression_buffer.size()
+                );
+
+            if (!n)
+                throw std::runtime_error(
+                    "BGZF compression failed"
+                );
+
+            if (n + 8 > 65536) {
+
+                if (block.size() < 2)
+                    throw std::runtime_error(
+                        "Cannot split oversized BGZF block"
+                    );
+
+                const auto half = block.size() / 2;
+
+                self(self, block.substr(0, half));
+                self(self, block.substr(half));
+
+                return;
+            }
+
+            const auto* bytes =
+                reinterpret_cast<const unsigned char*>(
+                    compression_buffer.data()
+                );
+
+            if (
+                n < 18
+                || bytes[0] != 31
+                || bytes[1] != 139
+                || bytes[2] != 8
+                || bytes[3] != 0
+            )
+                throw std::runtime_error(
+                    "Unexpected libdeflate gzip header"
+                );
+
+            const auto bsize =
+                static_cast<std::uint16_t>(n + 7);
+
+            const unsigned char header[18] = {
+                31,139,8,4,
+                0,0,0,0,
+                0,255,
+                6,0,66,67,2,0,
+                static_cast<unsigned char>(bsize & 255),
+                static_cast<unsigned char>(bsize >> 8)
+            };
+
+            destination.append(
+                reinterpret_cast<const char*>(header),
+                sizeof(header)
+            );
+
+            destination.append(
+                compression_buffer.data() + 10,
+                n - 10
+            );
+        };
+
+        while (!data.empty()) {
+
+            const auto length =
+                std::min(target, data.size());
+
+            encode_block(
+                encode_block,
+                data.substr(0, length)
+            );
+
+            data.remove_prefix(length);
+        }
+
+        // Experimental independently concatenable BGZF
+        // fragments. A single terminal EOF block will be
+        // addressed at the file-finalization integration gate.
+    }
+
+
     ~Impl()
     {
         if (compressor) {
@@ -167,6 +286,8 @@ FastqFragmentEncoder::FastqFragmentEncoder(
     validate_options(options);
 
     impl_->options = options;
+
+    impl_->bgzf = options.compressed && options.bgzf;
 
     if (options.compressed) {
 
@@ -238,6 +359,13 @@ void FastqFragmentEncoder::encode_into(
     if (!impl_->options.compressed) {
 
         destination.bytes.assign(data);
+
+    } else if (impl_->bgzf) {
+
+        impl_->encode_bgzf(
+            data,
+            destination.bytes
+        );
 
     } else {
 

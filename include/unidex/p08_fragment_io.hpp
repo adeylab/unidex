@@ -1,3 +1,4 @@
+#include <cstdlib>
 #pragma once
 // Independently written and independently decoded staged FASTQ ranges.
 // Only the run coordinator assigns offsets. Writers never mutate the manager.
@@ -184,6 +185,7 @@ private:
 
 // Decode the exact bytes reread from staging, checking gzip CRC and complete
 // consumption of the one member produced by FastqFragmentEncoder.
+
 class P08RangeValidator {
 public:
     P08RangeValidator(): decoder_(libdeflate_alloc_decompressor(),libdeflate_free_decompressor){
@@ -225,10 +227,39 @@ private:
         if(!r.compressed){if(r.bytes!=r.text_bytes)throw std::runtime_error("Plain FASTQ range size mismatch");out.assign(encoded);return;}
         if(r.text_bytes>out.max_size())throw std::overflow_error("Decoded FASTQ range too large");
         out.resize(static_cast<std::size_t>(r.text_bytes));
-        std::size_t consumed=0,produced=0;
-        auto code=libdeflate_gzip_decompress_ex(decoder_.get(),encoded.data(),encoded.size(),out.data(),out.size(),&consumed,&produced);
-        if(code!=LIBDEFLATE_SUCCESS || consumed!=encoded.size() || produced!=out.size())
-            throw std::runtime_error("Invalid gzip member, CRC or FASTQ range size");
+        std::size_t input_offset=0,output_offset=0;
+
+        while(input_offset<encoded.size()){
+
+            std::size_t consumed=0,produced=0;
+
+            auto code=libdeflate_gzip_decompress_ex(
+                decoder_.get(),
+                encoded.data()+input_offset,
+                encoded.size()-input_offset,
+                out.data()+output_offset,
+                out.size()-output_offset,
+                &consumed,
+                &produced
+            );
+
+            if(code!=LIBDEFLATE_SUCCESS
+                || !consumed
+                || consumed>encoded.size()-input_offset
+                || produced>out.size()-output_offset)
+                throw std::runtime_error(
+                    "Invalid gzip member, CRC or FASTQ range size"
+                );
+
+            input_offset+=consumed;
+            output_offset+=produced;
+        }
+
+        if(input_offset!=encoded.size()
+            || output_offset!=out.size())
+            throw std::runtime_error(
+                "Decoded FASTQ range size mismatch"
+            );
     }
     static std::string_view line(std::string_view& s){
         auto p=s.find('\n');if(p==s.npos)throw std::runtime_error("Truncated staged FASTQ line");
@@ -241,8 +272,14 @@ private:
         h.remove_prefix(1);
         for(unsigned char c:h)if(c<=32 || c>=127)throw std::runtime_error("Invalid staged FASTQ identifier");
         static constexpr auto bases=[] {std::array<bool,256> t{};for(unsigned char c:std::string_view("ACGTNMRWSYKVHDB"))t[c]=true;return t;}();
-        for(unsigned char c:seq)if(!bases[c])throw std::runtime_error("Invalid staged FASTQ base");
-        for(unsigned char c:q)if(c<33 || c>126)throw std::runtime_error("Invalid staged FASTQ quality");
+
+        for(unsigned char c:seq)
+            if(!bases[c])
+                throw std::runtime_error("Invalid staged FASTQ base");
+
+        for(unsigned char c:q)
+            if(c<33 || c>126)
+                throw std::runtime_error("Invalid staged FASTQ quality");
         return h;
     }
     std::unique_ptr<libdeflate_decompressor,decltype(&libdeflate_free_decompressor)> decoder_;

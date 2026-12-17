@@ -330,6 +330,7 @@ UnifiedOutputOptions compile_output_options(
 
         if (
             compression != "gzip"
+            && compression != "bgzf"
             && compression != "none"
         ) {
 
@@ -339,7 +340,10 @@ UnifiedOutputOptions compile_output_options(
         }
 
         result.fastq.compressed =
-            compression == "gzip";
+            compression != "none";
+
+        result.fastq.bgzf =
+            compression == "bgzf";
 
         result.fastq.compression_level =
             settings.value(
