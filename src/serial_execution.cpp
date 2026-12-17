@@ -95,6 +95,50 @@ std::size_t p08j_reduced_allocation(
 
 
 
+
+// P11E development-only explicit execution allocation.
+bool p11_explicit_allocation_requested()
+{
+    return std::getenv("UNIDEX_P11_READER_TEAMS")
+        || std::getenv("UNIDEX_P11_INPUT_CODEC_WORKERS")
+        || std::getenv("UNIDEX_P11_APPLICATION_WORKERS")
+        || std::getenv("UNIDEX_P11_WRITER_THREADS");
+}
+
+std::size_t p11_explicit_allocation_value(
+    const char* name,
+    std::size_t minimum,
+    std::size_t maximum
+)
+{
+    const char* raw = std::getenv(name);
+
+    if (!raw)
+        throw std::runtime_error(
+            std::string("Missing P11 allocation control: ") + name
+        );
+
+    const std::string value(raw);
+
+    if (value.empty()
+        || value.find_first_not_of("0123456789")
+            != std::string::npos)
+        throw std::runtime_error(
+            std::string("Invalid P11 allocation: ") + name
+        );
+
+    const auto parsed = std::stoull(value);
+
+    if (parsed < minimum || parsed > maximum)
+        throw std::runtime_error(
+            std::string("P11 allocation outside permitted range: ")
+            + name
+        );
+
+    return static_cast<std::size_t>(parsed);
+}
+
+
 double elapsed(Clock::time_point start)
 {
     return std::chrono::duration<double>(
@@ -1968,6 +2012,23 @@ Json execute_serial(
             return c->writer_options.format == OutputFormat::Fastq;
         });
 
+
+    const bool p11_explicit =
+        p11_explicit_allocation_requested();
+
+    if (p11_explicit && !p08_enabled)
+        throw std::runtime_error(
+            "P11 explicit resource allocation requires "
+            "the persistent unordered FASTQ-output pipeline"
+        );
+
+    if (p11_explicit
+        && (std::getenv("UNIDEX_P08_READER_TEAMS")
+            || std::getenv("UNIDEX_P08_WRITER_THREADS")))
+        throw std::runtime_error(
+            "Cannot combine P08 and P11 allocation overrides"
+        );
+
     P08ChunkStats p08_stats;
     P08WriterStats p08_writer_stats;
     std::size_t p08_writer_threads=0, p08_bgzf_codec_workers=0, p08_bgzf_io_reserve=0;
@@ -2612,107 +2673,188 @@ Json execute_serial(
         // A whole chunk stays on one processing worker from recognition
         // through QC, counter reservation, formatting and compression.
         // Independent input teams read all streams concurrently.
-        const auto available = total_threads - 1 - codec_workers;
-        p08_options.reader_teams = std::min<std::size_t>(
-            p08_groups.size(),
-            std::max<std::size_t>(1, available / (3 * p08_streams))
-        );
-        // P08J08: bounded single-stream CRAM scheduling.
-        // Preserve the legacy scheduler for controlled comparisons.
 
-        const char* legacy_scheduler_env =
-            std::getenv("UNIDEX_P08_CRAM_LEGACY_SCHEDULER");
-
-        const bool legacy_scheduler =
-            legacy_scheduler_env
-            && std::string(legacy_scheduler_env) == "1";
-
-        // Apply the balanced scheduler only when the legacy
-        // policy would allocate excessive CRAM reader concurrency.
-        const auto balanced_reader_cap =
-            std::max<std::size_t>(1, total_threads / 8);
-
-        const bool p08j_balanced_cram =
-            manifest.format == "cram"
-            && p08_streams == 1
-            && !legacy_scheduler
-            && p08_options.reader_teams > balanced_reader_cap;
-
-        if (p08j_balanced_cram) {
+        if (p11_explicit) {
 
             p08_options.reader_teams =
-                std::min<std::size_t>(
-                    p08_options.reader_teams,
-                    std::max<std::size_t>(
-                        1, total_threads / 8
+                p11_explicit_allocation_value(
+                    "UNIDEX_P11_READER_TEAMS",
+                    1,
+                    std::min<std::size_t>(
+                        p08_groups.size(),
+                        total_threads
                     )
                 );
-        }
 
-        // Bound FASTQ fan-in to leave capacity for
-        // shared block-parallel decompression.
-        if (manifest.format == "fastq") {
-            p08_options.reader_teams =
-                std::min<std::size_t>(
-                    p08_options.reader_teams,
-                    std::max<std::size_t>(
-                        1, total_threads / (8 * p08_streams)
-                    )
+            p08_bgzf_codec_workers =
+                p11_explicit_allocation_value(
+                    "UNIDEX_P11_INPUT_CODEC_WORKERS",
+                    0,
+                    total_threads
                 );
-        }
 
-        p08_options.reader_teams =
-            p08j_reduced_allocation(
-                "UNIDEX_P08_READER_TEAMS",
-                p08_options.reader_teams
-            );
+            p08_options.processing_workers =
+                p11_explicit_allocation_value(
+                    "UNIDEX_P11_APPLICATION_WORKERS",
+                    1,
+                    total_threads
+                );
 
-        const auto readers =
-            p08_options.reader_teams * p08_streams;
-        // Dedicated physical writers, not extra application threads.
-        const auto remaining = available - readers;
-        p08_writer_threads = std::min({std::size_t{8}, total_threads/8,
-            (partition_options.maximum_open_files>1 ? partition_options.maximum_open_files-1 : 0), remaining-1});
-        if (p08j_balanced_cram) {
+            const auto maximum_writers =
+                partition_options.maximum_open_files > 1
+                ? partition_options.maximum_open_files - 1
+                : 0;
 
             p08_writer_threads =
-                std::min<std::size_t>(
-                    p08_writer_threads,
-                    std::max<std::size_t>(
-                        1, total_threads / 16
+                p11_explicit_allocation_value(
+                    "UNIDEX_P11_WRITER_THREADS",
+                    1,
+                    std::min<std::size_t>(
+                        maximum_writers,
+                        total_threads
                     )
                 );
-        }
 
-        p08_writer_threads = p08j_reduced_allocation(
-            "UNIDEX_P08_WRITER_THREADS",
-            p08_writer_threads
-        );
+            if (manifest.format != "fastq"
+                && p08_bgzf_codec_workers != 0)
+                throw std::runtime_error(
+                    "BGZF input codec allocation requires FASTQ input"
+                );
 
-        // Low physical fan-in benefits from block-parallel BGZF inflation.
-        // HTSlib BGZF may create one I/O helper per attached handle; reserve
-        // that capacity even if a stream falls back to ordinary gzip.
-        if (manifest.format == "fastq"
-            && remaining > p08_writer_threads + readers + 4) {
+            const auto readers =
+                p08_options.reader_teams * p08_streams;
 
-            // Input-only benchmarks favor a small codec pool
-            // for one group and a larger shared pool for
-            // multiple concurrent groups.
-            const auto target_codecs =
-                p08_options.reader_teams == 1
-                    ? std::min<std::size_t>(4, total_threads/8)
-                    : std::min<std::size_t>(16, total_threads/4);
+            p08_bgzf_io_reserve =
+                p08_bgzf_codec_workers ? readers : 0;
 
-            p08_bgzf_codec_workers = std::min(
-                target_codecs,
-                remaining-p08_writer_threads-readers-2
+            const auto allocated =
+                readers
+                + p08_bgzf_io_reserve
+                + p08_bgzf_codec_workers
+                + p08_options.processing_workers
+                + p08_writer_threads
+                + codec_workers
+                + 1;
+
+            if (allocated > total_threads)
+                throw std::runtime_error(
+                    "P11 explicit allocation exceeds thread budget: "
+                    + std::to_string(allocated)
+                    + " > "
+                    + std::to_string(total_threads)
+                );
+
+            std::cerr
+                << "UniDex P11 explicit allocation: "
+                << allocated << "/" << total_threads
+                << " threads reserved; "
+                << total_threads - allocated
+                << " unallocated\n";
+
+        } else {
+
+            const auto available = total_threads - 1 - codec_workers;
+            p08_options.reader_teams = std::min<std::size_t>(
+                p08_groups.size(),
+                std::max<std::size_t>(1, available / (3 * p08_streams))
+            );
+            // P08J08: bounded single-stream CRAM scheduling.
+            // Preserve the legacy scheduler for controlled comparisons.
+
+            const char* legacy_scheduler_env =
+                std::getenv("UNIDEX_P08_CRAM_LEGACY_SCHEDULER");
+
+            const bool legacy_scheduler =
+                legacy_scheduler_env
+                && std::string(legacy_scheduler_env) == "1";
+
+            // Apply the balanced scheduler only when the legacy
+            // policy would allocate excessive CRAM reader concurrency.
+            const auto balanced_reader_cap =
+                std::max<std::size_t>(1, total_threads / 8);
+
+            const bool p08j_balanced_cram =
+                manifest.format == "cram"
+                && p08_streams == 1
+                && !legacy_scheduler
+                && p08_options.reader_teams > balanced_reader_cap;
+
+            if (p08j_balanced_cram) {
+
+                p08_options.reader_teams =
+                    std::min<std::size_t>(
+                        p08_options.reader_teams,
+                        std::max<std::size_t>(
+                            1, total_threads / 8
+                        )
+                    );
+            }
+
+            // Bound FASTQ fan-in to leave capacity for
+            // shared block-parallel decompression.
+            if (manifest.format == "fastq") {
+                p08_options.reader_teams =
+                    std::min<std::size_t>(
+                        p08_options.reader_teams,
+                        std::max<std::size_t>(
+                            1, total_threads / (8 * p08_streams)
+                        )
+                    );
+            }
+
+            p08_options.reader_teams =
+                p08j_reduced_allocation(
+                    "UNIDEX_P08_READER_TEAMS",
+                    p08_options.reader_teams
+                );
+
+            const auto readers =
+                p08_options.reader_teams * p08_streams;
+            // Dedicated physical writers, not extra application threads.
+            const auto remaining = available - readers;
+            p08_writer_threads = std::min({std::size_t{8}, total_threads/8,
+                (partition_options.maximum_open_files>1 ? partition_options.maximum_open_files-1 : 0), remaining-1});
+            if (p08j_balanced_cram) {
+
+                p08_writer_threads =
+                    std::min<std::size_t>(
+                        p08_writer_threads,
+                        std::max<std::size_t>(
+                            1, total_threads / 16
+                        )
+                    );
+            }
+
+            p08_writer_threads = p08j_reduced_allocation(
+                "UNIDEX_P08_WRITER_THREADS",
+                p08_writer_threads
             );
 
-            if (p08_bgzf_codec_workers)
-                p08_bgzf_io_reserve = readers;
+            // Low physical fan-in benefits from block-parallel BGZF inflation.
+            // HTSlib BGZF may create one I/O helper per attached handle; reserve
+            // that capacity even if a stream falls back to ordinary gzip.
+            if (manifest.format == "fastq"
+                && remaining > p08_writer_threads + readers + 4) {
+
+                // Input-only benchmarks favor a small codec pool
+                // for one group and a larger shared pool for
+                // multiple concurrent groups.
+                const auto target_codecs =
+                    p08_options.reader_teams == 1
+                        ? std::min<std::size_t>(4, total_threads/8)
+                        : std::min<std::size_t>(16, total_threads/4);
+
+                p08_bgzf_codec_workers = std::min(
+                    target_codecs,
+                    remaining-p08_writer_threads-readers-2
+                );
+
+                if (p08_bgzf_codec_workers)
+                    p08_bgzf_io_reserve = readers;
+            }
+            p08_options.processing_workers = remaining-p08_writer_threads
+                -p08_bgzf_codec_workers-p08_bgzf_io_reserve;
         }
-        p08_options.processing_workers = remaining-p08_writer_threads
-            -p08_bgzf_codec_workers-p08_bgzf_io_reserve;
         p08_options.chunk_size = 32768;
         p08_options.input_pool_batches =
             2 * p08_options.processing_workers + 2 * p08_options.reader_teams;
@@ -5430,8 +5572,24 @@ Json execute_serial(
         parallel["allocated_execution_threads"] = p08_stats.reader_threads
             + p08_stats.processing_workers + codec_workers + p08_writer_threads
             + p08_bgzf_codec_workers + p08_bgzf_io_reserve + 1;
-        if (parallel["allocated_execution_threads"].get<std::size_t>() != total_threads)
-            throw std::logic_error("Persistent execution thread budget mismatch");
+
+        const auto p11_allocated =
+            parallel["allocated_execution_threads"].get<std::size_t>();
+
+        if (p11_allocated > total_threads
+            || (!p11_explicit && p11_allocated != total_threads))
+            throw std::logic_error(
+                "Persistent execution thread budget mismatch"
+            );
+
+        if (p11_explicit) {
+
+            parallel["allocation_policy"] =
+                "P11_explicit_development";
+
+            parallel["unallocated_execution_threads"] =
+                total_threads - p11_allocated;
+        }
         parallel["physical_batch_capacity"] = p08_options.chunk_size;
         parallel["molecular_slice_size"] = p08_options.chunk_size;
         parallel["pipeline_chunk_size"] = p08_options.chunk_size;
