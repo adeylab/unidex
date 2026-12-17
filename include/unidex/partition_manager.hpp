@@ -39,6 +39,10 @@ struct PartitionManagerOptions {
 
     std::size_t partition_buffer_bytes =
         256ULL * 1024ULL;
+
+    // Coordinator-provided budget for independent direct CRAM closes.
+    // Other output formats and standalone callers retain serial closing.
+    std::size_t cram_finalize_workers = 1;
 };
 
 class PartitionManager {

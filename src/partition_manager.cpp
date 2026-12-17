@@ -1,3 +1,4 @@
+#include <future>
 #include "unidex/output_validation.hpp"
 
 #include <cerrno>
@@ -1480,8 +1481,32 @@ void PartitionManager::finalize()
 
     try {
 
+        // Application workers have drained before finalization. Independent
+        // direct CRAM handles may close in bounded waves while the shared
+        // codec pool remains alive. Registry/count accounting stays serial.
+        const auto close_workers = options_.cram_finalize_workers;
+        if (!spool_ && close_workers > 1) {
+            std::vector<PartitionWriter*> jobs;
+            for (auto& [key, partition] : partitions_) {
+                (void)key;
+                if (!partition.writer_closed && !partition.fragment_output
+                    && partition.destination.format == OutputFormat::Cram
+                    && partition.writer) jobs.push_back(partition.writer.get());
+            }
+            if (jobs.size() > 1) {
+                for (std::size_t i = 0; i < jobs.size(); i += close_workers) {
+                    std::vector<std::future<void>> pending;
+                    for (std::size_t j = i; j < jobs.size() && j-i < close_workers; ++j) {
+                        auto* writer = jobs[j];
+                        pending.emplace_back(std::async(std::launch::async, [writer] { writer->close(); }));
+                    }
+                    for (auto& future : pending) future.get();
+                }
+            }
+        }
         for (auto& [key, partition] : partitions_) {
-
+            // close() is idempotent; existing checks, destruction and
+            // open-file accounting execute on the coordinator.
             close_partition(key, partition);
         }
 

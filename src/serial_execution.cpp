@@ -1116,10 +1116,23 @@ Json execute_serial(
             || shared_cram_output
         );
 
+    const bool single_destination_cram =
+        contexts.size() == 1
+        && shared_cram_output
+        && manifest.groups.size() == 1
+        && contexts.front()->assembler.partition_roles().empty();
+    const bool partitioned_cram =
+        std::all_of(contexts.begin(), contexts.end(), [](const auto& context) {
+            return context->writer_options.format == OutputFormat::Cram
+                && !context->assembler.partition_roles().empty();
+        });
+
+    // Provisional output allocation, subject to master preflight calibration.
+    // Keep the prior cap for CRAM input-only and multi-destination workloads.
     const std::size_t codec_workers =
         use_shared_cram_codecs
         ? std::min<std::size_t>(
-            8,
+            single_destination_cram ? 16 : 8,
             total_threads / 4
         )
         : 0;
@@ -1171,6 +1184,14 @@ Json execute_serial(
                     shared_codec_queue_size;
             }
         }
+    }
+
+    if (shared_cram_output && codec_workers) {
+        // The codec pool remains live while application workers have drained.
+        // Reserve a coordinator and cap independent closes by available budget.
+        partition_options.cram_finalize_workers = std::max<std::size_t>(
+            1, std::min<std::size_t>({8, total_threads - codec_workers - 1,
+                                    partition_options.maximum_open_files}));
     }
 
     PartitionManager partitions(
@@ -2443,6 +2464,14 @@ Json execute_serial(
                         )
                 )
             );
+
+        // M4K reduced CPU use on the qualified 64-thread, multiple-input,
+        // partitioned CRAM workload. Leave other processing geometry intact;
+        // this scoped policy must be reconciled with P09/preflight allocation.
+        if (partitioned_cram && manifest.groups.size() > 1
+            && total_threads == 64 && options.batch_capacity >= 4096) {
+            options.molecular_slice_size = 4096;
+        }
 
         if (limit) {
 
@@ -5169,6 +5198,8 @@ Json execute_serial(
             codec_workers
             ? shared_codec_queue_size
             : 0;
+        parallel["cram_finalize_worker_limit"] =
+            partition_options.cram_finalize_workers;
 
         parallel["shared_cram_input_codecs"] =
             shared_cram_input
@@ -5179,7 +5210,7 @@ Json execute_serial(
             && static_cast<bool>(shared_codec_pool);
 
         parallel["codec_allocation_policy"] =
-            "provisional_cram_quarter_budget_cap8";
+            "provisional_cram_quarter_budget_destination_cap8_or16";
 
         if (
             options.workers
