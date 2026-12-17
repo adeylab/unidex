@@ -445,7 +445,7 @@ std::string OutputAssembler::render_tag(
     for (const auto& role : binding.roles) {
 
         const auto& barcode =
-            result.barcodes.at(role);
+            result.barcode_at(role);
 
         const auto representation =
             binding.representation.value_or(
@@ -511,7 +511,7 @@ PreparedOutput OutputAssembler::prepare_impl(
         : std::size_t{1};
 
     if (
-        result.output_reads.size()
+        result.output_read_count()
         != expected_reads
     ) {
 
@@ -531,9 +531,9 @@ PreparedOutput OutputAssembler::prepare_impl(
     assembled.sample = annotation_.assign(result);
     for (const auto& [role, lookup] : tier_annotations_) {
         std::string sample = "unassigned";
-        const auto barcode = result.barcodes.find(role);
-        if (barcode != result.barcodes.end()) {
-            const auto found = lookup.find(resolver_.identity(barcode->second));
+        const auto* barcode = result.find_barcode(role);
+        if (barcode) {
+            const auto found = lookup.find(resolver_.identity(*barcode));
             if (found != lookup.end()) sample = found->second;
         }
         assembled.tier_samples.emplace(role, std::move(sample));
@@ -590,7 +590,7 @@ PreparedOutput OutputAssembler::prepare_impl(
         } else {
 
             const auto& barcode =
-                result.barcodes.at(role);
+                result.barcode_at(role);
 
             assembled.partition_key.push_back(
                 resolver_.identity(barcode)
@@ -640,7 +640,7 @@ PreparedOutput OutputAssembler::prepare_impl(
             OutputMate mate) {
 
         const auto& retained =
-            result.output_reads.at(read);
+            result.output_read_at(read);
 
         OutputRecord record;
 
@@ -649,7 +649,7 @@ PreparedOutput OutputAssembler::prepare_impl(
             // Read presence/layout is still validated. Sequence, quality,
             // and dynamic read names are validated on every emitted record.
         } else if (movable) {
-            auto& source = movable->output_reads.at(read);
+            auto& source = movable->output_read_at(read);
             record.sequence = std::move(source.sequence);
             record.qualities = std::move(source.qualities);
         } else {

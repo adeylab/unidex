@@ -11,6 +11,8 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <utility>
+#include <stdexcept>
 
 namespace unidex {
 
@@ -133,8 +135,57 @@ struct AssayResult {
     std::map<std::string, ReadParseResult>
         stream_results;
 
+    // Internal indexed path: only the prefix [0, active_stream_results)
+    // is visible. Unvisited slots survive for reuse, never as observations.
+    // Named stream_results remains the representation of the legacy API.
+    std::vector<std::pair<std::string, ReadParseResult>> indexed_stream_results;
+    std::size_t active_stream_results = 0;
+
+    template<class Visitor>
+    void visit_stream_results(Visitor&& visit) const
+    {
+        for (const auto& [name, parsed] : stream_results)
+            visit(name, parsed);
+        for (std::size_t i = 0; i < active_stream_results; ++i) {
+            const auto& [name, parsed] = indexed_stream_results[i];
+            visit(name, parsed);
+        }
+    }
+
     std::map<std::string, AssignedBarcode>
         barcodes;
+
+    // Indexed slots are published only after the entire assay succeeds.
+    // Legacy API continues to populate the named map instead.
+    std::vector<AssignedBarcode> indexed_barcodes;
+    std::size_t active_barcodes = 0;
+
+    template<class Visitor>
+    void visit_barcodes(Visitor&& visit) const
+    {
+        for (const auto& [role, barcode] : barcodes)
+            visit(role, barcode);
+        for (std::size_t i = 0; i < active_barcodes; ++i)
+            visit(indexed_barcodes[i].role, indexed_barcodes[i]);
+    }
+
+    const AssignedBarcode* find_barcode(const std::string& role) const
+    {
+        if (active_barcodes) {
+            for (std::size_t i = 0; i < active_barcodes; ++i)
+                if (indexed_barcodes[i].role == role)
+                    return &indexed_barcodes[i];
+            return nullptr;
+        }
+        const auto found = barcodes.find(role);
+        return found == barcodes.end() ? nullptr : &found->second;
+    }
+
+    const AssignedBarcode& barcode_at(const std::string& role) const
+    {
+        if (const auto* barcode = find_barcode(role)) return *barcode;
+        throw std::out_of_range("Assay barcode role not found: " + role);
+    }
 
     std::map<std::string, ReadTrimResult>
         trim_results;
@@ -142,6 +193,38 @@ struct AssayResult {
     std::map<std::string, SequencingRecord>
         output_reads;
 
+
+    // Trims are visible as attempted; retained reads only after success.
+    std::vector<std::pair<std::string, ReadTrimResult>> indexed_trims;
+    std::vector<std::pair<std::string, SequencingRecord>> indexed_reads;
+    std::size_t active_trims = 0;
+    std::size_t active_reads = 0;
+
+    template<class Visitor>
+    void visit_trims(Visitor&& visit) const {
+        for (const auto& [name, trim] : trim_results) visit(name, trim);
+        for (std::size_t i = 0; i < active_trims; ++i)
+            visit(indexed_trims[i].first, indexed_trims[i].second);
+    }
+    template<class Visitor>
+    void visit_output_reads(Visitor&& visit) const {
+        for (const auto& [name, record] : output_reads) visit(name, record);
+        for (std::size_t i = 0; i < active_reads; ++i)
+            visit(indexed_reads[i].first, indexed_reads[i].second);
+    }
+    std::size_t output_read_count() const noexcept {
+        return output_reads.size() + active_reads;
+    }
+    const SequencingRecord& output_read_at(const std::string& name) const {
+        for (std::size_t i = 0; i < active_reads; ++i)
+            if (indexed_reads[i].first == name) return indexed_reads[i].second;
+        return output_reads.at(name);
+    }
+    SequencingRecord& output_read_at(const std::string& name) {
+        for (std::size_t i = 0; i < active_reads; ++i)
+            if (indexed_reads[i].first == name) return indexed_reads[i].second;
+        return output_reads.at(name);
+    }
 
     bool assigned() const noexcept
     {
@@ -178,6 +261,13 @@ public:
         AssayWorkspace& workspace
     ) const;
 
+    // Internal processing path. Consume stream observations through
+    // visit_stream_results; all other result fields retain their semantics.
+    AssayResult& process_indexed(
+        const SequencingBundleView& bundle,
+        AssayWorkspace& workspace
+    ) const;
+
     const CompiledAssayDefinition&
         definition() const noexcept;
 
@@ -189,12 +279,13 @@ private:
         const std::string& identity,
         const RecordLookup& lookup,
         AssayResult& result,
-        AssayResult* spare
+        AssayResult* spare,
+        bool indexed = false
     ) const;
 
     CompiledAssayDefinition definition_;
     std::vector<std::size_t> metadata_streams_, barcode_streams_,
-        barcode_components_, output_streams_;
+        barcode_components_, output_streams_, output_components_;
 };
 
 

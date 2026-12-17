@@ -202,6 +202,7 @@ struct ParserWorkspace {
     PathArena arena;
 
     std::vector<SearchComponent> candidates;
+    std::vector<AdapterMatch> adapter_candidates;
 
     bool in_use = false;
 
@@ -261,6 +262,10 @@ struct ParserWorkspace {
                 candidates
             );
         }
+
+        adapter_candidates.clear();
+        if (adapter_candidates.capacity() > candidate_capacity_limit)
+            std::vector<AdapterMatch>().swap(adapter_candidates);
 
         if (arena.capacity() > arena_capacity_limit) {
             PathArena().swap(arena);
@@ -605,7 +610,8 @@ void generate_candidates(
     const ReadComponent& component,
     std::string_view read,
     std::size_t begin,
-    std::vector<SearchComponent>& result
+    std::vector<SearchComponent>& result,
+    std::vector<AdapterMatch>& adapter_candidates
 )
 {
     UNIDEX_PROFILE_SCOPE(CandidateGeneration);
@@ -624,42 +630,18 @@ void generate_candidates(
     switch (component.type) {
 
         case ReadComponentType::Barcode:
-
-            for (
-                const auto length
-                : component.observed_lengths
-            ) {
-
-                if (length > available) {
-                    continue;
-                }
-
-                const auto match =
-                    component.barcode_matcher->match(
-                        read.substr(begin, length)
-                    );
-
-                if (
-                    !match.assigned()
-                    && match.status
-                        != BarcodeMatchStatus::Ambiguous
-                ) {
-                    continue;
-                }
-
-                auto parsed = make_component(
-                    begin,
-                    begin + length,
-                    *match.distance
-                );
-
-                parsed.barcode = match;
-
-                result.push_back(
-                    std::move(parsed)
-                );
-            }
-
+            component.barcode_matcher->match_lengths(
+                read.substr(begin), component.observed_lengths,
+                [&](std::size_t length, const BarcodeMatch& match) {
+                    if (!match.assigned()
+                        && match.status != BarcodeMatchStatus::Ambiguous) {
+                        return;
+                    }
+                    auto parsed = make_component(
+                        begin, begin + length, *match.distance);
+                    parsed.barcode = match;
+                    result.push_back(std::move(parsed));
+                });
             break;
 
 
@@ -674,7 +656,8 @@ void generate_candidates(
             if (const auto* cached=p08memo::adapter(component.adapter_matcher,read.substr(begin))) {
                 for(const auto& match:*cached) append(match,begin);
             } else {
-                for(const auto& match:component.adapter_matcher->match_at(read,begin)) append(match,0);
+                component.adapter_matcher->match_at_into(read,begin,adapter_candidates);
+                for(const auto& match:adapter_candidates) append(match,0);
             }
             break;
         }
@@ -934,7 +917,8 @@ ReadParseResult JointReadParser::parse_full(
                 definition,
                 read,
                 position,
-                candidates
+                candidates,
+                workspace.adapter_candidates
             );
 
             for (const auto& component : candidates) {

@@ -2209,7 +2209,7 @@ Json execute_serial(
                     slice.modes[mode_index];
 
                 if (persistent_assays) {
-                    evaluated.push_back(&context.assay.process_reusable(
+                    evaluated.push_back(&context.assay.process_indexed(
                         view, persistent_assays->at(mode_index)));
                 } else {
                     results.push_back(context.assay.process(view));
@@ -2311,7 +2311,7 @@ Json execute_serial(
                 if (persistent_compact && p08_plans[mode_index]) {
                     auto& plans=*p08_plans[mode_index];
                     const auto id=plans.codec().encode([&](const std::string& role)->std::string_view {
-                        return result.barcodes.at(role).matching_sequence;
+                        return result.barcode_at(role).matching_sequence;
                     });
                     auto& plan=plans.get(id,[&]{
                         auto metadata=context.assembler.prepare_metadata(result);
@@ -2323,15 +2323,15 @@ Json execute_serial(
                     // Retain all input-specific identity checks and perform
                     // layout validation even on a previously compiled plan.
                     if (context.retire_by_pcr) {
-                        const auto& pcr=result.barcodes.at("PCR");
+                        const auto& pcr=result.barcode_at("PCR");
                         if (!pcr.metadata || pcr.matching_sequence!=identifier)
                             throw std::runtime_error("Partition PCR metadata disagrees with physical input identity");
                     }
                     const bool paired=context.writer_options.layout==OutputLayout::PairedEnd;
-                    if (result.output_reads.size()!=(paired?2U:1U))
+                    if (result.output_read_count()!=(paired?2U:1U))
                         throw std::runtime_error("Unexpected compact output read count");
                     auto payload=[&](const char* read){
-                        auto& r=result.output_reads.at(read);
+                        auto& r=result.output_read_at(read);
                         return P08ReadPayload{std::move(r.sequence),std::move(r.qualities)};
                     };
                     P08CompactOutput item{mode_index,&plan,std::move(result.identity),payload("R1"),std::nullopt};
@@ -2384,7 +2384,7 @@ Json execute_serial(
                 if (context.retire_by_pcr) {
 
                     const auto& pcr =
-                        result.barcodes.at("PCR");
+                        result.barcode_at("PCR");
 
                     if (
                         !pcr.metadata
@@ -4485,7 +4485,7 @@ Json execute_serial(
             // the physical input's validated RG.
 
             const auto& pcr =
-                result.barcodes.at("PCR");
+                result.barcode_at("PCR");
 
             if (
                 !pcr.metadata

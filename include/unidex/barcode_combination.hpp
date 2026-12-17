@@ -35,7 +35,7 @@ inline BarcodeCombinationKey barcode_combination_key(
 
         key.push_back(
             resolver.identity(
-                result.barcodes.at(role)
+                result.barcode_at(role)
             )
         );
     }
@@ -94,7 +94,7 @@ inline std::string format_barcode_combination(
 
         values.push_back(
             resolver.represent(
-                result.barcodes.at(role)
+                result.barcode_at(role)
             )
         );
     }

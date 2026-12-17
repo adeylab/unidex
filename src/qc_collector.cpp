@@ -433,10 +433,7 @@ void ModeQc::observe_evaluation(
         ++failures_[stream][component][outcome];
     }
 
-    for (
-        const auto& [stream, parsed]
-        : result.stream_results
-    ) {
+    result.visit_stream_results([&](const std::string& stream, const ReadParseResult& parsed) {
 
         ++stream_outcomes_[stream][
             read_parse_status_name(parsed.status)
@@ -447,7 +444,7 @@ void ModeQc::observe_evaluation(
 
         if (!parsed.assigned()) {
 
-            continue;
+            return;
         }
 
         if (
@@ -456,7 +453,7 @@ void ModeQc::observe_evaluation(
             && !adapter_positions_
         ) {
 
-            continue;
+            return;
         }
 
         for (
@@ -499,12 +496,9 @@ void ModeQc::observe_evaluation(
                 ];
             }
         }
-    }
+    });
 
-    for (
-        const auto& [read, trim]
-        : result.trim_results
-    ) {
+    result.visit_trims([&](const auto& read, const auto& trim) {
 
         auto& qc = trimming_[read];
 
@@ -552,7 +546,7 @@ void ModeQc::observe_evaluation(
                 }
             }
         }
-    }
+    });
 
     if (!result.assigned()) {
 
@@ -561,18 +555,14 @@ void ModeQc::observe_evaluation(
 
     ++matched_;
 
-    for (
-        const auto& [role, barcode]
-        : result.barcodes
-    ) {
-
+    result.visit_barcodes([&](const auto& role, const auto& barcode) {
         matched_barcodes_[role].observe(
             barcode,
             barcode_counts_,
             corrections_,
             barcode_distances_
         );
-    }
+    });
 }
 
 
@@ -587,30 +577,23 @@ void ModeQc::observe_emission(
 
     ++emitted_;
 
-    for (
-        const auto& [role, barcode]
-        : result.barcodes
-    ) {
-
+    result.visit_barcodes([&](const auto& role, const auto& barcode) {
         emitted_barcodes_[role].observe(
             barcode,
             barcode_counts_,
             corrections_,
             barcode_distances_
         );
-    }
+    });
 
-    for (
-        const auto& [read, record]
-        : result.output_reads
-    ) {
+    result.visit_output_reads([&](const auto& read, const auto& record) {
 
         outputs_[read].observe(
             record,
             lengths_,
             qualities_
         );
-    }
+    });
 }
 
 

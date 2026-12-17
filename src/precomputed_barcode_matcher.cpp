@@ -449,10 +449,18 @@ BarcodeMatch PrecomputedBarcodeMatcher::match(
         return impl_->reference.match(observation);
     }
 
+    return match_packed(*packed);
+}
+
+
+BarcodeMatch PrecomputedBarcodeMatcher::match_packed(
+    PackedSequence packed
+) const
+{
     BarcodeMatch unmatched;
 
     unmatched.observed_length =
-        observation.size();
+        packed.length;
 
     if (
         impl_->options.backend
@@ -460,7 +468,7 @@ BarcodeMatch PrecomputedBarcodeMatcher::match(
     ) {
 
         const auto it =
-            impl_->sparse.find(*packed);
+            impl_->sparse.find(packed);
 
         if (it == impl_->sparse.end()) {
             return unmatched;
@@ -468,21 +476,21 @@ BarcodeMatch PrecomputedBarcodeMatcher::match(
 
         return convert_entry(
             it->second,
-            observation.size(),
+            packed.length,
             impl_->reference
         );
     }
 
     const auto& table =
-        impl_->dense.at(packed->length);
+        impl_->dense.at(packed.length);
 
     if (table.empty()) {
         return unmatched;
     }
 
     return convert_entry(
-        table[packed->bits],
-        observation.size(),
+        table[packed.bits],
+        packed.length,
         impl_->reference
     );
 }

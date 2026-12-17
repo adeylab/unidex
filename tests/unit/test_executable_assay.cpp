@@ -842,6 +842,7 @@ void require_assay_equivalence(
 
             if (u.barcode) {
 
+                REQUIRE(*u.barcode == *v.barcode);
                 REQUIRE(
                     u.barcode->status
                     == v.barcode->status
@@ -865,6 +866,7 @@ void require_assay_equivalence(
 
             if (u.adapter) {
 
+                REQUIRE(*u.adapter == *v.adapter);
                 REQUIRE(
                     u.adapter->adapter_index
                     == v.adapter->adapter_index
@@ -986,17 +988,53 @@ void compare_batch_assay(
         candidate
     );
 
+    AssayWorkspace legacy_workspace;
+    AssayWorkspace indexed_workspace;
+    const auto& legacy = assay.process_reusable(batch.view(0), legacy_workspace);
+    const auto& indexed = assay.process_indexed(batch.view(0), indexed_workspace);
+    REQUIRE(indexed.stream_results.empty());
+    auto named = indexed;
+    named.indexed_stream_results.clear();
+    named.active_stream_results = 0;
+    indexed.visit_stream_results([&](const auto& name, const auto& parsed) {
+        REQUIRE(named.stream_results.emplace(name, parsed).second);
+    });
+    REQUIRE(indexed.barcodes.empty());
+    named.indexed_barcodes.clear();
+    named.active_barcodes = 0;
+    indexed.visit_barcodes([&](const auto& role, const auto& barcode) {
+        REQUIRE(named.barcodes.emplace(role, barcode).second);
+        REQUIRE(indexed.find_barcode(role) == &barcode);
+        REQUIRE(&indexed.barcode_at(role) == &barcode);
+    });
+    REQUIRE(indexed.find_barcode("__missing_role__") == nullptr);
+    REQUIRE(indexed.trim_results.empty());
+    REQUIRE(indexed.output_reads.empty());
+    named.indexed_trims.clear();
+    named.active_trims = 0;
+    named.indexed_reads.clear();
+    named.active_reads = 0;
+    indexed.visit_trims([&](const auto& name, const auto& trim) {
+        REQUIRE(named.trim_results.emplace(name, trim).second);
+    });
+    indexed.visit_output_reads([&](const auto& name, const auto& record) {
+        REQUIRE(named.output_reads.emplace(name, record).second);
+        REQUIRE(&indexed.output_read_at(name) == &record);
+    });
+    REQUIRE(indexed.output_read_count() == named.output_reads.size());
+    require_assay_equivalence(legacy, named);
+
     ModeQc qc_reference(nlohmann::json::object());
 
     ModeQc qc_candidate(nlohmann::json::object());
 
     qc_reference.observe_evaluation(reference);
-    qc_candidate.observe_evaluation(candidate);
+    qc_candidate.observe_evaluation(indexed);
 
     if (reference.assigned()) {
 
         qc_reference.observe_emission(reference);
-        qc_candidate.observe_emission(candidate);
+        qc_candidate.observe_emission(indexed);
     }
 
     REQUIRE(
@@ -1200,6 +1238,11 @@ TEST_CASE(
         illumina_local.emplace_back(settings);
     }
 
+    std::vector<AssayWorkspace> ultima_workspaces(workers);
+    std::vector<AssayWorkspace> illumina_workspaces(workers);
+    std::vector<AssayWorkspace> ultima_legacy(workers);
+    std::vector<AssayWorkspace> illumina_legacy(workers);
+
     for (std::size_t i = 0; i < 500; ++i) {
 
         const bool use_ultima = i % 2 == 0;
@@ -1312,8 +1355,45 @@ TEST_CASE(
             ? ultima_local[worker]
             : illumina_local[worker];
 
+        const auto& assay = use_ultima ? ultima : illumina;
+        auto& indexed_ws = use_ultima ? ultima_workspaces[worker] : illumina_workspaces[worker];
+        auto& legacy_ws = use_ultima ? ultima_legacy[worker] : illumina_legacy[worker];
+        const auto& legacy = assay.process_reusable(batch.view(0), legacy_ws);
+        const auto& indexed = assay.process_indexed(batch.view(0), indexed_ws);
+        REQUIRE(indexed.stream_results.empty());
+        auto named = indexed;
+        named.indexed_stream_results.clear();
+        named.active_stream_results = 0;
+        indexed.visit_stream_results([&](const auto& name, const auto& parsed) {
+            REQUIRE(named.stream_results.emplace(name, parsed).second);
+        });
+        REQUIRE(indexed.barcodes.empty());
+        named.indexed_barcodes.clear();
+        named.active_barcodes = 0;
+        indexed.visit_barcodes([&](const auto& role, const auto& barcode) {
+            REQUIRE(named.barcodes.emplace(role, barcode).second);
+            REQUIRE(indexed.find_barcode(role) == &barcode);
+            REQUIRE(&indexed.barcode_at(role) == &barcode);
+        });
+        REQUIRE(indexed.find_barcode("__missing_role__") == nullptr);
+        REQUIRE(indexed.trim_results.empty());
+        REQUIRE(indexed.output_reads.empty());
+        named.indexed_trims.clear();
+        named.active_trims = 0;
+        named.indexed_reads.clear();
+        named.active_reads = 0;
+        indexed.visit_trims([&](const auto& name, const auto& trim) {
+            REQUIRE(named.trim_results.emplace(name, trim).second);
+        });
+        indexed.visit_output_reads([&](const auto& name, const auto& record) {
+            REQUIRE(named.output_reads.emplace(name, record).second);
+            REQUIRE(&indexed.output_read_at(name) == &record);
+        });
+        REQUIRE(indexed.output_read_count() == named.output_reads.size());
+        require_assay_equivalence(legacy, named);
+
         reference.observe_evaluation(result);
-        local.observe_evaluation(result);
+        local.observe_evaluation(indexed);
 
         // Deliberately do not emit every assigned
         // result: test separate evaluation/emission
@@ -1322,7 +1402,7 @@ TEST_CASE(
         if (result.assigned() && i % 5 != 0) {
 
             reference.observe_emission(result);
-            local.observe_emission(result);
+            local.observe_emission(indexed);
         }
     }
 

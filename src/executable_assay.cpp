@@ -73,6 +73,25 @@ const ParsedComponent& find_parsed_component(
 }
 
 
+// Compiled component ordinals are the normal execution path.
+const ParsedComponent& indexed_parsed_component(
+    const ReadParseResult& result,
+    std::size_t ordinal,
+    const std::string& expected_id
+)
+{
+    if (ordinal < result.components.size()) {
+        const auto& component = result.components[ordinal];
+        if (component.id == expected_id)
+            return component;
+    }
+
+    // Preserve the existing lookup and error semantics if a parser
+    // implementation does not return components in compiled order.
+    return find_parsed_component(result, expected_id);
+}
+
+
 AssayStatus translate_parse_status(
     ReadParseStatus status
 )
@@ -379,8 +398,14 @@ ExecutableAssay::ExecutableAssay(
         barcode_components_.push_back(static_cast<std::size_t>(
             &component - stream.parser->components().data()));
     }
-    for (const auto& output : definition_.output_reads)
-        output_streams_.push_back(stream_index(output.stream));
+    for (const auto& output : definition_.output_reads) {
+        const auto si = stream_index(output.stream);
+        output_streams_.push_back(si);
+        const auto& stream = definition_.streams[si];
+        const auto& component = find_definition(stream, output.component);
+        output_components_.push_back(static_cast<std::size_t>(
+            &component - stream.parser->components().data()));
+    }
 }
 
 
@@ -390,12 +415,31 @@ void ExecutableAssay::process_impl(
     const std::string& identity,
     const RecordLookup& lookup,
     AssayResult& result,
-    AssayResult* spare
+    AssayResult* spare,
+    bool indexed
 ) const
 {
     UNIDEX_PROFILE_SCOPE(AssayTotal);
 
+    result.active_stream_results = 0;
+    result.active_barcodes = 0;
+    result.active_trims = 0;
+    result.active_reads = 0;
+    if (indexed) {
+        const auto output_count = definition_.output_reads.size();
+        if (result.indexed_trims.size() != output_count)
+            result.indexed_trims.resize(output_count);
+        if (result.indexed_reads.size() != output_count)
+            result.indexed_reads.resize(output_count);
+        const auto barcode_count = definition_.metadata_barcodes.size()
+            + definition_.barcode_bindings.size();
+        if (result.indexed_barcodes.size() != barcode_count)
+            result.indexed_barcodes.resize(barcode_count);
+        if (result.indexed_stream_results.size() != definition_.streams.size())
+            result.indexed_stream_results.resize(definition_.streams.size());
+    }
     if (spare) {
+        // Also clear legacy nodes when switching a workspace to indexed mode.
         recycle_result_map(spare->stream_results, result.stream_results);
         recycle_result_map(spare->barcodes, result.barcodes);
         recycle_result_map(spare->trim_results, result.trim_results);
@@ -413,10 +457,20 @@ void ExecutableAssay::process_impl(
     // Resolve each physical stream once; no per-binding name lookup.
     std::array<const SequencingRecord*, 8> inline_records{};
     std::vector<const SequencingRecord*> extra_records;
+
+    std::array<const ReadParseResult*, 8> inline_parsed{};
+    std::vector<const ReadParseResult*> extra_parsed;
     const auto count = definition_.streams.size();
-    if (count > inline_records.size()) extra_records.resize(count);
+    if (count > inline_records.size()) {
+        extra_records.resize(count);
+        extra_parsed.resize(count);
+    }
+
     auto* records = count <= inline_records.size()
         ? inline_records.data() : extra_records.data();
+
+    auto* parsed_streams = count <= inline_parsed.size()
+        ? inline_parsed.data() : extra_parsed.data();
     for (std::size_t si=0; si<count; ++si) {
         const auto& stream=definition_.streams[si];
         records[si]=lookup(stream.name);
@@ -476,7 +530,10 @@ void ExecutableAssay::process_impl(
             return;
         }
 
-        AssignedBarcode assignment;
+        AssignedBarcode temporary;
+        auto& assignment = indexed ? result.indexed_barcodes[bi] : temporary;
+        assignment.barcode_index.reset();
+        assignment.distance = 0;
 
         assignment.role = binding.role;
 
@@ -488,8 +545,9 @@ void ExecutableAssay::process_impl(
 
         assignment.metadata = true;
 
-        put_result(assignments, spare ? &spare->barcodes : nullptr,
-            binding.role, std::move(assignment));
+        if (!indexed)
+            put_result(assignments, spare ? &spare->barcodes : nullptr,
+                binding.role, std::move(assignment));
     }
 
     // 3. Parse the complete required architecture
@@ -500,6 +558,17 @@ void ExecutableAssay::process_impl(
         const auto& record = *records[si];
 
         const auto& parsed = [&]() -> const ReadParseResult& {
+            if (indexed) {
+                auto& slot = result.indexed_stream_results[si];
+                if (slot.first != stream.name)
+                    slot.first = stream.name;
+                if (const auto* cached = p08memo::prefix(stream.parser, record.sequence))
+                    slot.second = *cached;
+                else
+                    slot.second = stream.parser->parse(record.sequence);
+                ++result.active_stream_results;
+                return slot.second;
+            }
             if (spare) {
                 if (const auto* cached=p08memo::prefix(stream.parser,record.sequence))
                     return put_result(result.stream_results,&spare->stream_results,stream.name,*cached);
@@ -507,6 +576,8 @@ void ExecutableAssay::process_impl(
             return put_result(result.stream_results,spare ? &spare->stream_results : nullptr,
                 stream.name,stream.parser->parse(record.sequence));
         }();
+        parsed_streams[si] = &parsed;
+
         const auto status=parsed.status;
         const auto& failed_component=parsed.failed_component;
 
@@ -530,18 +601,16 @@ void ExecutableAssay::process_impl(
     for (std::size_t bi=0; bi<definition_.barcode_bindings.size(); ++bi) {
         const auto& binding=definition_.barcode_bindings[bi];
 
-        const auto& parsed =
-            result.stream_results.at(
-                binding.stream
-            );
+        const auto si=barcode_streams_[bi];
+
+        const auto& parsed = *parsed_streams[si];
 
         const auto& component =
-            find_parsed_component(
+            indexed_parsed_component(
                 parsed,
+                barcode_components_[bi],
                 binding.component
             );
-
-        const auto si=barcode_streams_[bi];
         const auto& stream=definition_.streams[si];
         const auto& definition=stream.parser->components()[barcode_components_[bi]];
         const auto& record=*records[si];
@@ -558,7 +627,11 @@ void ExecutableAssay::process_impl(
             );
         }
 
-        AssignedBarcode assignment;
+        AssignedBarcode temporary;
+        auto& assignment = indexed
+            ? result.indexed_barcodes[definition_.metadata_barcodes.size() + bi]
+            : temporary;
+        assignment.metadata = false;
 
         assignment.role =
             binding.role;
@@ -566,11 +639,8 @@ void ExecutableAssay::process_impl(
         assignment.stream =
             binding.stream;
 
-        assignment.observed_sequence =
-            record.sequence.substr(
-                component.begin,
-                component.length()
-            );
+        assignment.observed_sequence.assign(
+            record.sequence, component.begin, component.length());
 
         assignment.barcode_index =
             component.barcode->barcode_index;
@@ -583,8 +653,9 @@ void ExecutableAssay::process_impl(
         assignment.distance =
             *component.barcode->distance;
 
-        put_result(assignments, spare ? &spare->barcodes : nullptr,
-            binding.role, std::move(assignment));
+        if (!indexed)
+            put_result(assignments, spare ? &spare->barcodes : nullptr,
+                binding.role, std::move(assignment));
     }
 
     // 5. Trim and extract all configured output reads.
@@ -601,11 +672,12 @@ void ExecutableAssay::process_impl(
         const auto& record=*records[output_streams_[oi]];
 
         const auto& parsed =
-            result.stream_results.at(output.stream);
+            *parsed_streams[output_streams_[oi]];
 
         const auto& component =
-            find_parsed_component(
+            indexed_parsed_component(
                 parsed,
+                output_components_[oi],
                 output.component
             );
 
@@ -618,8 +690,17 @@ void ExecutableAssay::process_impl(
                 }
             );
 
-        const auto& saved_trim=put_result(result.trim_results,
-            spare ? &spare->trim_results : nullptr, output.name, std::move(trimmed));
+        const auto& saved_trim = [&]() -> const ReadTrimResult& {
+            if (indexed) {
+                auto& slot = result.indexed_trims[oi];
+                slot.first = output.name;
+                slot.second = std::move(trimmed);
+                ++result.active_trims;
+                return slot.second;
+            }
+            return put_result(result.trim_results,
+                spare ? &spare->trim_results : nullptr, output.name, std::move(trimmed));
+        }();
 
         if (!saved_trim.passed()) {
 
@@ -635,15 +716,27 @@ void ExecutableAssay::process_impl(
             return;
         }
 
-        put_result(retained_reads, spare ? &spare->output_reads : nullptr,
-            output.name, extract_trimmed_record(record, saved_trim));
+        if (indexed) {
+            auto& slot = result.indexed_reads[oi];
+            slot.first = output.name;
+            extract_trimmed_record_into(record, saved_trim, slot.second);
+        } else {
+            put_result(retained_reads, spare ? &spare->output_reads : nullptr,
+                output.name, extract_trimmed_record(record, saved_trim));
+        }
     }
 
     // 6. Publish successful biological assignment
     // only after every required operation passes.
 
-    result.barcodes.swap(assignments);
-    result.output_reads.swap(retained_reads);
+    if (indexed)
+        result.active_barcodes = result.indexed_barcodes.size();
+    else
+        result.barcodes.swap(assignments);
+    if (indexed)
+        result.active_reads = result.indexed_reads.size();
+    else
+        result.output_reads.swap(retained_reads);
 
     result.status =
         AssayStatus::Assigned;
@@ -701,6 +794,19 @@ AssayResult& ExecutableAssay::process_reusable(
     p08memo::Scope memo_scope;
     process_impl(bundle.global_ordinal().value_or(bundle.group_ordinal()),
         bundle.identity(), lookup, workspace.result, &workspace.spare);
+    return workspace.result;
+}
+
+AssayResult& ExecutableAssay::process_indexed(
+    const SequencingBundleView& bundle, AssayWorkspace& workspace
+) const
+{
+    const auto lookup = [&bundle](const std::string& name) {
+        return bundle.find(name);
+    };
+    p08memo::Scope memo_scope;
+    process_impl(bundle.global_ordinal().value_or(bundle.group_ordinal()),
+        bundle.identity(), lookup, workspace.result, &workspace.spare, true);
     return workspace.result;
 }
 

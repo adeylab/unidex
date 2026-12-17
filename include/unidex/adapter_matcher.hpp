@@ -91,6 +91,10 @@ explicit AdapterMatcher(
         std::size_t begin
     ) const;
 
+    // Caller-owned scratch; same ordered results as match_at.
+    void match_at_into(std::string_view read, std::size_t begin,
+                       std::vector<AdapterMatch>& matches) const;
+
     // Enumerate candidates over a half-open range
     // of permitted adapter starting positions.
 

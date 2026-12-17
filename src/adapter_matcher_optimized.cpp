@@ -14,7 +14,16 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
     std::size_t begin
 ) const
 {
+    std::vector<AdapterMatch> matches;
+    match_at_into(read, begin, matches);
+    return matches;
+}
+
+void AdapterMatcher::match_at_into(std::string_view read, std::size_t begin,
+                                   std::vector<AdapterMatch>& matches) const
+{
     UNIDEX_PROFILE_SCOPE(AdapterMatching);
+    matches.clear();
 
     const auto& settings = options();
 
@@ -23,7 +32,8 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
         || begin >= read.size()
     ) {
 
-        return match_at_scalar(read, begin);
+        matches = match_at_scalar(read, begin);
+        return;
     }
 
     const auto remaining =
@@ -46,7 +56,8 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
             || radius >= length
         ) {
 
-            return match_at_scalar(read, begin);
+            matches = match_at_scalar(read, begin);
+        return;
         }
 
         // Terminal partial alignments for supported
@@ -54,7 +65,6 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
         // precompiled bit-vector prefix patterns.
     }
 
-    std::vector<AdapterMatch> matches;
 
     for (
         std::size_t adapter_index = 0;
@@ -213,7 +223,7 @@ std::vector<AdapterMatch> AdapterMatcher::match_at(
         }
     );
 
-    return matches;
+    return;
 }
 
 

@@ -939,9 +939,10 @@ ReadTrimmer::options() const noexcept
 }
 
 
-SequencingRecord extract_trimmed_record(
+void extract_trimmed_record_into(
     const SequencingRecord& record,
-    const ReadTrimResult& result
+    const ReadTrimResult& result,
+    SequencingRecord& output
 )
 {
     UNIDEX_PROFILE_SCOPE(RecordExtraction);
@@ -958,8 +959,6 @@ SequencingRecord extract_trimmed_record(
         record.sequence.size()
     );
 
-    SequencingRecord output;
-
     output.ordinal = record.ordinal;
 
     output.name = record.name;
@@ -970,8 +969,8 @@ SequencingRecord extract_trimmed_record(
 
     output.alignment_flags = record.alignment_flags;
 
-    output.sequence =
-        record.sequence.substr(
+    output.sequence.assign(
+        record.sequence,
             result.retained.begin,
             result.retained.length()
         );
@@ -996,12 +995,20 @@ SequencingRecord extract_trimmed_record(
             record.qualities->begin()
             + result.retained.end;
 
-        output.qualities.emplace(
-            first,
-            last
-        );
+        if (!output.qualities) output.qualities.emplace();
+        output.qualities->assign(first, last);
+    } else {
+        output.qualities.reset();
     }
+}
 
+SequencingRecord extract_trimmed_record(
+    const SequencingRecord& record,
+    const ReadTrimResult& result
+)
+{
+    SequencingRecord output;
+    extract_trimmed_record_into(record, result, output);
     return output;
 }
 

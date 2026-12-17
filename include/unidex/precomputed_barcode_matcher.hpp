@@ -88,6 +88,10 @@ public:
 
 private:
 
+    friend class AdaptiveBarcodeMatcher;
+    // Nonempty, valid ACGT observation already packed by this module.
+    BarcodeMatch match_packed(PackedSequence packed) const;
+
     struct Impl;
 
     std::unique_ptr<Impl> impl_;
