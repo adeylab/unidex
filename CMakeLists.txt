@@ -354,3 +354,15 @@ target_link_libraries(
     unidex_p10_output_scaling
     PRIVATE unidex_core
 )
+
+
+# P11F03 development calibration driver
+add_executable(
+    unidex_p11_calibration_driver
+    benchmarks/P11_calibration_driver.cpp
+)
+
+target_link_libraries(
+    unidex_p11_calibration_driver
+    PRIVATE unidex_core
+)

@@ -692,7 +692,9 @@ struct ModeContext {
 
 Json execute_serial(
     const MergedRun& merged,
-    std::uint64_t max_records_per_group
+    std::uint64_t max_records_per_group,
+    const std::optional<ExecutionAllocation>&
+        execution_allocation
 )
 {
     const auto start = Clock::now();
@@ -2013,8 +2015,17 @@ Json execute_serial(
         });
 
 
-    const bool p11_explicit =
+    const bool p11_environment_allocation =
         p11_explicit_allocation_requested();
+
+    if (execution_allocation && p11_environment_allocation)
+        throw std::runtime_error(
+            "Cannot combine typed and environment execution allocations"
+        );
+
+    const bool p11_explicit =
+        execution_allocation.has_value()
+        || p11_environment_allocation;
 
     if (p11_explicit && !p08_enabled)
         throw std::runtime_error(
@@ -2676,50 +2687,106 @@ Json execute_serial(
 
         if (p11_explicit) {
 
-            p08_options.reader_teams =
-                p11_explicit_allocation_value(
-                    "UNIDEX_P11_READER_TEAMS",
-                    1,
-                    std::min<std::size_t>(
-                        p08_groups.size(),
-                        total_threads
-                    )
-                );
-
-            p08_bgzf_codec_workers =
-                p11_explicit_allocation_value(
-                    "UNIDEX_P11_INPUT_CODEC_WORKERS",
-                    0,
-                    total_threads
-                );
-
-            p08_options.processing_workers =
-                p11_explicit_allocation_value(
-                    "UNIDEX_P11_APPLICATION_WORKERS",
-                    1,
-                    total_threads
-                );
-
             const auto maximum_writers =
                 partition_options.maximum_open_files > 1
                 ? partition_options.maximum_open_files - 1
                 : 0;
 
-            p08_writer_threads =
-                p11_explicit_allocation_value(
-                    "UNIDEX_P11_WRITER_THREADS",
-                    1,
-                    std::min<std::size_t>(
-                        maximum_writers,
+            AllocationWorkload workload;
+
+            if (manifest.format == "fastq")
+                workload.input_format =
+                    PlannerInputFormat::Fastq;
+            else if (manifest.format == "cram")
+                workload.input_format =
+                    PlannerInputFormat::Cram;
+            else if (manifest.format == "bam")
+                workload.input_format =
+                    PlannerInputFormat::Bam;
+
+            workload.input_groups = p08_groups.size();
+            workload.streams_per_group = p08_streams;
+            workload.shared_cram_codec_workers = codec_workers;
+            workload.maximum_writer_threads = maximum_writers;
+
+            // Preserve the P11E FASTQ allocation eligibility.
+            // Physical BGZF availability will be resolved by
+            // the calibration workload inspection.
+            workload.bgzf_input_available =
+                manifest.format == "fastq";
+
+            ExecutionAllocation allocation;
+
+            if (execution_allocation) {
+
+                allocation = *execution_allocation;
+
+            } else {
+
+                allocation.reader_teams =
+                    p11_explicit_allocation_value(
+                        "UNIDEX_P11_READER_TEAMS",
+                        1,
+                        std::min<std::size_t>(
+                            p08_groups.size(),
+                            total_threads
+                        )
+                    );
+
+                allocation.bgzf_input_codec_workers =
+                    p11_explicit_allocation_value(
+                        "UNIDEX_P11_INPUT_CODEC_WORKERS",
+                        0,
                         total_threads
-                    )
+                    );
+
+                allocation.application_workers =
+                    p11_explicit_allocation_value(
+                        "UNIDEX_P11_APPLICATION_WORKERS",
+                        1,
+                        total_threads
+                    );
+
+                allocation.writer_threads =
+                    p11_explicit_allocation_value(
+                        "UNIDEX_P11_WRITER_THREADS",
+                        1,
+                        std::min<std::size_t>(
+                            maximum_writers,
+                            total_threads
+                        )
+                    );
+            }
+
+            // The executor uses its resolved execution ceiling.
+            // Host and scheduler resource discovery will be
+            // applied by the automatic-calibration orchestrator.
+            ResourceBudget budget;
+
+            budget.requested_threads = total_threads;
+            budget.affinity_threads = total_threads;
+
+            if (const auto error = validate_allocation(
+                    budget, workload, allocation
+                ))
+                throw std::runtime_error(
+                    "Invalid execution allocation: " + *error
                 );
 
-            if (manifest.format != "fastq"
-                && p08_bgzf_codec_workers != 0)
-                throw std::runtime_error(
-                    "BGZF input codec allocation requires FASTQ input"
-                );
+            p08_options.reader_teams =
+                allocation.reader_teams;
+
+            p08_bgzf_codec_workers =
+                allocation.bgzf_input_codec_workers;
+
+            p08_options.processing_workers =
+                allocation.application_workers;
+
+            p08_writer_threads =
+                allocation.writer_threads;
+
+            const auto planner_reserved =
+                allocation.reserved_threads(workload);
 
             const auto readers =
                 p08_options.reader_teams * p08_streams;
@@ -2735,6 +2802,11 @@ Json execute_serial(
                 + p08_writer_threads
                 + codec_workers
                 + 1;
+
+            if (allocated != planner_reserved)
+                throw std::logic_error(
+                    "Planner and executor resource accounting disagree"
+                );
 
             if (allocated > total_threads)
                 throw std::runtime_error(
@@ -5585,7 +5657,9 @@ Json execute_serial(
         if (p11_explicit) {
 
             parallel["allocation_policy"] =
-                "P11_explicit_development";
+                execution_allocation
+                    ? "P11_typed_allocation"
+                    : "P11_explicit_development";
 
             parallel["unallocated_execution_threads"] =
                 total_threads - p11_allocated;

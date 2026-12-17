@@ -17,6 +17,13 @@ struct ResourceBudget {
     std::optional<unsigned long long> available_memory_bytes;
     std::optional<unsigned long long> open_file_limit;
 
+    std::optional<unsigned long long> cgroup_memory_limit_bytes;
+    std::optional<unsigned long long> cgroup_memory_available_bytes;
+
+    std::string cgroup_version;
+    std::string cgroup_path;
+
+
     std::size_t effective_threads() const;
 };
 

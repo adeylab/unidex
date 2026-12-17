@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <filesystem>
+#include <sstream>
+#include <string>
+#include <charconv>
+
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -43,6 +48,314 @@ std::size_t checked_multiply(
 
     return a * b;
 }
+
+
+#ifdef __linux__
+
+namespace fs = std::filesystem;
+
+std::optional<unsigned long long> parse_unsigned(
+    const std::string& text
+) {
+
+    if (text.empty())
+        return std::nullopt;
+
+    unsigned long long result = 0;
+
+    const auto parsed = std::from_chars(
+        text.data(),
+        text.data() + text.size(),
+        result
+    );
+
+    if (parsed.ec != std::errc{}
+        || parsed.ptr != text.data() + text.size())
+        return std::nullopt;
+
+    return result;
+}
+
+std::optional<unsigned long long> read_unsigned_file(
+    const fs::path& path
+) {
+
+    std::ifstream input(path);
+
+    std::string token;
+
+    if (!(input >> token))
+        return std::nullopt;
+
+    return parse_unsigned(token);
+}
+
+std::optional<double> read_cpu_quota(
+    const fs::path& path
+) {
+
+    std::ifstream input(path);
+
+    std::string quota_text;
+    std::string period_text;
+
+    if (!(input >> quota_text >> period_text))
+        return std::nullopt;
+
+    const auto quota = parse_unsigned(quota_text);
+    const auto period = parse_unsigned(period_text);
+
+    if (!quota || !period || !*quota || !*period)
+        return std::nullopt;
+
+    return static_cast<double>(*quota)
+        / static_cast<double>(*period);
+}
+
+template<typename T>
+void retain_minimum(
+    std::optional<T>& destination,
+    T value
+) {
+
+    if (!destination || value < *destination)
+        destination = value;
+}
+
+std::string decode_mount_field(
+    const std::string& text
+) {
+
+    std::string result;
+
+    for (std::size_t i = 0; i < text.size(); ++i) {
+
+        if (text[i] == '\\'
+            && i + 3 < text.size()
+            && text[i + 1] >= '0'
+            && text[i + 1] <= '7'
+            && text[i + 2] >= '0'
+            && text[i + 2] <= '7'
+            && text[i + 3] >= '0'
+            && text[i + 3] <= '7') {
+
+            const auto value =
+                (text[i + 1] - '0') * 64
+                + (text[i + 2] - '0') * 8
+                + (text[i + 3] - '0');
+
+            result += static_cast<char>(value);
+
+            i += 3;
+
+        } else {
+
+            result += text[i];
+        }
+    }
+
+    return result;
+}
+
+std::optional<fs::path> relative_cgroup_path(
+    const fs::path& child,
+    const fs::path& root
+) {
+
+    const auto relative =
+        child.lexically_normal().lexically_relative(
+            root.lexically_normal()
+        );
+
+    if (relative.empty() || relative.is_absolute())
+        return std::nullopt;
+
+    for (const auto& part : relative) {
+
+        if (part == "..")
+            return std::nullopt;
+    }
+
+    return relative;
+}
+
+std::optional<std::string> unified_cgroup_membership() {
+
+    std::ifstream input("/proc/self/cgroup");
+
+    std::string line;
+
+    while (std::getline(input, line)) {
+
+        if (line.rfind("0::", 0) == 0)
+            return line.substr(3);
+    }
+
+    return std::nullopt;
+}
+
+void detect_cgroup_v2(ResourceBudget& result) {
+
+    const auto membership =
+        unified_cgroup_membership();
+
+    if (!membership)
+        return;
+
+    result.cgroup_version = "v2";
+    result.cgroup_path = *membership;
+
+    std::ifstream mounts("/proc/self/mountinfo");
+
+    std::string line;
+
+    while (std::getline(mounts, line)) {
+
+        const auto separator = line.find(" - ");
+
+        if (separator == std::string::npos)
+            continue;
+
+        std::istringstream after(
+            line.substr(separator + 3)
+        );
+
+        std::string filesystem_type;
+
+        after >> filesystem_type;
+
+        if (filesystem_type != "cgroup2")
+            continue;
+
+        std::istringstream before(
+            line.substr(0, separator)
+        );
+
+        std::string mount_id;
+        std::string parent_id;
+        std::string device;
+        std::string root_text;
+        std::string mount_text;
+
+        if (!(before >> mount_id
+                     >> parent_id
+                     >> device
+                     >> root_text
+                     >> mount_text))
+            continue;
+
+        const fs::path mount_root =
+            decode_mount_field(root_text);
+
+        const fs::path mount_point =
+            fs::path(
+                decode_mount_field(mount_text)
+            ).lexically_normal();
+
+        const auto relative = relative_cgroup_path(
+            fs::path(*membership),
+            mount_root
+        );
+
+        if (!relative)
+            continue;
+
+        auto current =
+            (mount_point / *relative)
+            .lexically_normal();
+
+        std::error_code ec;
+
+        if (!fs::is_directory(current, ec))
+            continue;
+
+        while (true) {
+
+            if (const auto quota =
+                read_cpu_quota(current / "cpu.max")) {
+
+                retain_minimum(
+                    result.cpu_quota_threads,
+                    *quota
+                );
+            }
+
+            if (const auto limit =
+                read_unsigned_file(
+                    current / "memory.max"
+                )) {
+
+                retain_minimum(
+                    result.cgroup_memory_limit_bytes,
+                    *limit
+                );
+
+                if (const auto used =
+                    read_unsigned_file(
+                        current / "memory.current"
+                    )) {
+
+                    const auto available =
+                        *used < *limit
+                        ? *limit - *used
+                        : 0ULL;
+
+                    retain_minimum(
+                        result.cgroup_memory_available_bytes,
+                        available
+                    );
+                }
+            }
+
+            if (current == mount_point)
+                break;
+
+            const auto parent =
+                current.parent_path();
+
+            if (parent == current
+                || !relative_cgroup_path(
+                    parent,
+                    mount_point
+                ))
+                break;
+
+            current = parent;
+        }
+    }
+}
+
+std::optional<unsigned long long>
+linux_available_memory() {
+
+    std::ifstream input("/proc/meminfo");
+
+    std::string line;
+
+    while (std::getline(input, line)) {
+
+        std::istringstream row(line);
+
+        std::string label;
+        unsigned long long kib = 0;
+
+        if ((row >> label >> kib)
+            && label == "MemAvailable:") {
+
+            if (kib >
+                std::numeric_limits<
+                    unsigned long long
+                >::max() / 1024ULL)
+                return std::nullopt;
+
+            return kib * 1024ULL;
+        }
+    }
+
+    return std::nullopt;
+}
+
+#endif // __linux__
 
 } // namespace
 
@@ -175,6 +488,17 @@ ResourceBudget detect_resource_budget(
                 page_size
             );
     }
+
+    if (const auto available = linux_available_memory())
+        result.available_memory_bytes = available;
+
+    detect_cgroup_v2(result);
+
+    if (result.cgroup_memory_available_bytes)
+        retain_minimum(
+            result.available_memory_bytes,
+            *result.cgroup_memory_available_bytes
+        );
 
 #endif
 

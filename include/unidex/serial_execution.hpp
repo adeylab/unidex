@@ -1,6 +1,8 @@
 #pragma once
 
 #include "unidex/configuration.hpp"
+#include "unidex/resource_planner.hpp"
+#include <optional>
 
 #include <cstdint>
 
@@ -14,7 +16,9 @@ namespace unidex {
 
 nlohmann::json execute_serial(
     const MergedRun& merged,
-    std::uint64_t max_records_per_group = 0
+    std::uint64_t max_records_per_group = 0,
+    const std::optional<ExecutionAllocation>&
+        execution_allocation = std::nullopt
 );
 
 } // namespace unidex
