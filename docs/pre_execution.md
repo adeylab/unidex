@@ -450,17 +450,13 @@ The --max-reads-per-group option requires --execute.
 
 ### Established assay: routine sequencing run
 
-For an established, empirically validated assay:
+For an established, empirically validated assay, execute directly:
 
-    unidex --run-config myRun.xlsx --validate
+```bash
+unidex --run-config myRun.xlsx --execute
+```
 
-    unidex --run-config myRun.xlsx --discover-input
-
-    unidex --run-config myRun.xlsx --preflight-input
-
-    unidex --run-config myRun.xlsx --execute
-
-Review each inspection result before proceeding.
+Configuration validation, discovery and preflight are part of normal execution. The individual inspection commands in this guide are optional diagnostics. Eligible workflows calibrate automatically before production.
 
 For unfamiliar sequencing deliveries, perform a limited
 execution in a separate output directory before full

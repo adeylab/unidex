@@ -10,7 +10,7 @@ unidex --generate-config sciMETv3_Illumina --output run.xlsx
 
 Open `run.xlsx` in Excel, enter the required run name in the yellow cell, edit green cells as needed, save it as `.xlsx`, and return it to the analyst. Do not rename worksheets or edit hidden metadata. Sheet protection is an accidental-edit safeguard, not a security boundary. No VBA or macros are required.
 
-## Six worksheets
+## Workbook worksheets
 
 - **Run Setup:** sequencing run name, sample ID (optional), input and output paths and directories, output format, partitioning, threads, dashboard and Slack options. The mode is fixed when generated. Blank overrides inherit current defaults.
 - **Barcode Selection:** compatible sets are read from the mode and registry. Choose `All`, `Subset`, or `Exclude` for each set. For a subset, select `All` or a tier-specific sample name in the corresponding wells; blank excludes the well. Plate-shaped IDs use an 8 × 12 or 16 × 24 grid; other uniquely identified sets use a list. Sets without unique IDs support whole-set selection. If any set is explicitly selected or excluded for a role, the union of explicitly selected sets replaces the inherited selection for that role; blank blocks are not carried forward. If every block is blank, that role inherits its default. For unusual custom index files or inline sequences, use Assay Settings (do not also select a plate for that role). The displayed entry counts and nominal capacity are calculated from explicit or inherited registry entries, not deduplicated molecular capacity; they omit inline/custom overrides and metadata roles. Native resolution independently checks actual selections.
@@ -22,7 +22,7 @@ Open `run.xlsx` in Excel, enter the required run name in the yellow cell, edit g
 
 ### Input and output paths and directories
 
-The global configuration is `unidex.json` in the UniDex installation root (currently `/home/groups/ravnica/src/unidex/unidex.json`). It supplies the default parent paths. The run name must be explicitly entered and cannot be inherited.
+The global configuration is `unidex.json` in the UniDex installation root (for RC3 on Ravnica, `/home/groups/ravnica/src/unidex-2.0.0-rc3/unidex.json`). It supplies the default parent paths. The run name must be explicitly entered and cannot be inherited.
 
 | Run Setup field | JSON key | Default |
 |---|---|---|
@@ -53,12 +53,21 @@ Use the Run Setup dropdown. Automatic inherits configured output partitioning fo
 
 For a plate set to Subset, a blank well is excluded; `All` includes the barcode without a named annotation, and a sample name includes and labels it. With whole-plate All, inherited selection, or automatic Ultima PCR discovery, names label included wells without restricting the underlying selection. Blank wells in these policies retain the existing inclusion behavior. A plate explicitly excluded may not contain assignments. Automatic PCR keeps its minimum-read threshold; use Subset for an explicit well population. For the usual single RG-derived Ultima role, the PCR plate supports the same sample dropdown as sequence roles. Use Advanced Settings for generic metadata `id:` or inline `sequence:` selectors, or modes with multiple RG roles. Existing inherited tier annotations should be edited using native overrides rather than the grid.
 
-## Validate, convert or execute
+## Execute the workbook
+
+```bash
+unidex --run-config run.xlsx --execute
+```
+
+This is the normal workflow. Validation, discovery and preflight are automatic, and eligible workflows calibrate automatically.
+
+## Optional inspection and conversion
+
+The following are optional advanced operations; conversion to JSON is not required for execution.
 
 ```bash
 unidex --run-config run.xlsx --validate
 unidex --convert-config run.xlsx --output run.json
-unidex --run-config run.xlsx --execute
 unidex --convert-config run.json --output edited.xlsx
 ```
 
@@ -86,7 +95,7 @@ The workbook stores the mode and offered index-file SHA-256 fingerprints. Change
 
 ## Limitations
 
-Only `.xlsx` and JSON are supported; no CSV, XLSM or Excel formulas in input cells. The display formulas are informational and are never read as configuration values. Excel is not required on the compute node; Python `openpyxl` is required for Excel input/output. Native validation remains authoritative for configuration semantics and overlapping sample rules. Complex metadata rules and arbitrary new molecular architecture overrides remain available through JSON cells. The Ultima v7 workbook has been resolved successfully on the cluster. The v8 layout relocation still requires a smoke check.
+Only `.xlsx` and JSON are supported; no CSV, XLSM or Excel formulas in input cells. The display formulas are informational and are never read as configuration values. Excel is not required on the compute node; Python `openpyxl` is required for Excel input/output. Native validation remains authoritative for configuration semantics and overlapping sample rules. Complex metadata rules and arbitrary new molecular architecture overrides remain available through JSON cells. The Ultima v7 workbook has been resolved successfully on the cluster. RC3 passed installed Excel configuration and tier-annotation regression groups.
 
 ## Ultima PCR library selection
 

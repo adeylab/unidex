@@ -1,5 +1,16 @@
 # Installation and release
 
+## Routine use on Ravnica
+
+```bash
+module unload unidex
+module load unidex/2.0.0-rc3
+unidex --version
+```
+
+The versioned module is already installed. No Conda activation, compiler setup or manual library-path changes are required. The sections below are for developers and installation administrators.
+
+
 ## Dependencies
 
 The development build uses C++20, GCC 11.4, CMake/Ninja, HTSlib, libdeflate, zlib, nlohmann/json, CLI11 and Catch2. Python supports configuration aggregation, workbook conversion, validation and reporting. The current environment includes Python 3.12, openpyxl, jsonschema, NumPy, pandas, matplotlib, Pillow, rapidfuzz and pytest. Use the repository's build/environment definitions for compatible dependency versions. The cluster development environment is `/home/groups/ravnica/env/unidex`.
