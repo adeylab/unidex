@@ -1,6 +1,23 @@
 # Validation and limitations
 
-## Evidence from development
+## Integrated RC3 development qualification
+
+P11 sustained tests on teferi used a 64-thread ceiling, BGZF FASTQ output and approximately 38–40 million input read sets per scenario. Rates below are input read sets/s, excluding one-time calibration (approximately 17–34 s).
+
+| Workload | Local NVMe output | Network filesystem output |
+|---|---:|---:|
+| Illumina IL1 | 1,240,159 | 484,788 |
+| Illumina IL4 | 1,032,643 | 484,221 |
+| Ultima UG8 | 1,191,037 | 912,778 |
+| Ultima UG32 | 945,161 | 789,218 |
+| Ultima UG32, staged input | 949,611 | — |
+| Ultima UG96, synthetic | 830,700 | — |
+
+All six local scenarios exceeded the 750,000 target; three exceeded 1 million. Network storage was limiting in some workloads. P11 qualification included 4/4 CTest tests, 1,114 resource planner assertions, 36/36 integrated correctness comparisons, 58/58 benchmark executions, 11/11 invalid CLI checks and 2/2 calibration-only checks. P12 feature qualification resolved all outstanding checks and bounded P12/P11 throughput changes ranged from +0.16% to +4.21% across four tested workflows. See [P12 qualification](p12_qualification.md). These are development qualification results, not tests of the subsequently rebuilt RC3 binary or universal full-wafer performance guarantees.
+
+Calibration is bounded and limited to eligible unordered persistent-pipeline FASTQ output; production allocation is fixed. Genuine Ultima 96-group input and standalone BAM-input automatic calibration have not been specifically qualified. Numeric read-name counter associations can vary across unordered runs, although barcode-associated molecular content and pairing were equivalent in the P12 comparisons. Additional modes/index sets and dynamic allocation are deferred.
+
+## Historical RC2-era evidence from development
 
 These are historical development results, not guarantees for all library preparations. The reference runs used explicit settings and bounded inputs; revised mode defaults must not be substituted when attempting exact reproduction.
 
@@ -26,7 +43,7 @@ The latest intended sciMET defaults use canonical SCALE plates 1–3. Illumina s
 
 ## Excel evidence
 
-The v7 Ultima workbook resolved successfully on the cluster. It produced run `451697-20261130_2136`, the expected Globus input and demultiplex output paths, 192 LIG sequences from plates 1–2 and 96 TN5 sequences from SCALE plate 1, forward TN5 and reverse-complemented LIG, FASTQ output and TN5 partitioning. This is 18,432 nominal barcode combinations per PCR identity. The output explicitly reported `resolved_not_validated`; this is configuration-resolution evidence, not a completed sequencing execution. The v8 relocation of Input manifest and Custom partitioning to Advanced Settings still requires confirmation.
+The v7 Ultima workbook resolved successfully on the cluster. It produced run `451697-20261130_2136`, the expected Globus input and demultiplex output paths, 192 LIG sequences from plates 1–2 and 96 TN5 sequences from SCALE plate 1, forward TN5 and reverse-complemented LIG, FASTQ output and TN5 partitioning. This is 18,432 nominal barcode combinations per PCR identity. The output explicitly reported `resolved_not_validated`; this is configuration-resolution evidence, not a completed sequencing execution. The v8 relocation of Input manifest and Custom partitioning to Advanced Settings was not established by this historical resolution test.
 
 ## Reference reproduction
 
@@ -40,7 +57,7 @@ Use the archived production run JSON and exact effective settings (including ori
 - Broad barcode whitelists can increase ambiguity and erroneous correction; restrict plates when library preparation is known. Mixed 8/10 bp whitelist operation is not a routine default.
 - Native configuration resolution can succeed even when sequencing files are absent or the library structure is inappropriate. Use validation and physical preflight.
 - Workbook sample rule tables have finite capacity; use advanced JSON for large or metadata-dependent rules. Workbook formulas in override cells are not supported. Ordinary workbook errors may currently expose a Python traceback.
-- Recommendation application and versioned module deployment still require release checks; this documentation does not assert they have been completed.
+- Recommendation application and RC3 versioned module deployment require their applicable release checks; this documentation does not assert deployment has been completed.
 
 ## Pre-execution inspection and validation
 

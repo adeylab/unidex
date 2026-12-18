@@ -258,3 +258,21 @@ defined. The output remains unaligned; mandatory SAM fields and alignment
 flags are not controlled by this option. Tags reflect the original record
 rather than being recomputed after trimming. FASTQ cannot represent these
 SAM auxiliary fields, so nonempty retention is restricted to alignment output.
+
+## RC3 execution and progress settings
+
+`processing.threads` sets the resource ceiling; eligible unordered FASTQ runs calibrate automatically unless explicitly disabled on the command line. See [automatic calibration](automatic_calibration.md) for eligibility and manual allocations.
+
+```json
+{"progress":{"enabled":true,"interval_seconds":60}}
+```
+
+These are the native progress defaults. Set `enabled` to false to disable reporting. See [live progress](live_progress.md).
+
+```json
+{"output":{"format":"fastq","fastq":{"compression":"bgzf","compression_level":1}}}
+```
+
+This is the recommended performance-oriented output fragment, not a change to inherited compression defaults. See [output performance](output_performance.md).
+
+The End Adapter class supports complete and terminal partial-prefix recognition subject to configured overlap and error tolerance, independent of supplemental Ultima cleanup. `sciMETv3_Illumina` now trims 20 bases following the relevant barcode instead of requiring mosaic-end recognition. Recheck resolved molecular settings when reproducing historical runs.

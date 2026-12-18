@@ -1,4 +1,6 @@
-# P12 pre-release features
+# P12 pre-release features (historical qualification record)
+
+For routine RC3 usage, see [configuration](configuration.md), [live progress](live_progress.md) and [release notes](releases/2.0.0-rc3.md).
 
 P12 extends the qualified P11 performance integration checkpoint without changing the accepted optimization objectives.
 

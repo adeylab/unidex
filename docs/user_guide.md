@@ -2,7 +2,7 @@
 
 ## Prepare the run
 
-Load the installed UniDex 2 module (development module on the Adey cluster: `module load unidex/cpp-dev`). Check `which unidex` and `unidex --build-info`. Do not assume the unversioned module selects the C++ rewrite.
+Load the installed versioned UniDex 2 module (RC3: `module load unidex/2.0.0-rc3` once deployed; development: `module load unidex/cpp-dev`). Check `which unidex` and `unidex --build-info`. Do not assume the unversioned module selects the C++ rewrite.
 
 Use `unidex --list-modes` and `unidex --mode-info MODE` to identify a compatible assay. Check the actual library barcode families rather than relying solely on the assay label. Generate a fresh workbook after changes to a mode or registry.
 
@@ -48,9 +48,23 @@ Resolution alone is not execution validation. Discovery and preflight inspect ac
 
 Long cluster jobs can be run in a named screen session under local policy. Do not run compute-intensive jobs on login nodes. Check available resources and avoid oversubscribing the node.
 
+## Resource allocation and monitoring
+
+For eligible unordered FASTQ execution, automatic calibration samples the production pipeline, discards calibration output, and reopens the complete input for processing. `processing.threads` is a ceiling, not a requirement to consume all threads. See [automatic calibration](automatic_calibration.md) for `--skip-calibration`, `--calibration-only` and manual `--allocation` controls. Do not combine these controls.
+
+```bash
+unidex --progress /path/to/output --watch --interval 10
+```
+
+Progress is enabled by default and snapshots normally update every 60 seconds. The monitor interval above controls polling, not snapshot generation. Calibration reads are excluded from production counters. Percent and ETA may be unavailable. See [live progress](live_progress.md) for sidecar locations and stale-snapshot limitations.
+
 ## Outputs and reporting
 
+For routine downstream alignment, prefer BGZF FASTQ; see [output performance](output_performance.md). Align the reads, store the aligned results as CRAM, verify alignment success and integrity, then remove intermediate FASTQ if no longer needed. Use a suitable output filesystem: local NVMe can be substantially faster than network storage. If staging output locally, verify and transfer the complete output directory before deleting the staged copy. Do not treat local scratch as durable storage.
+
 Output formats: FASTQ, unaligned BAM and reference-free unaligned CRAM (when configured). Paired FASTQ needs separate R1 and R2 files. Output partitions are configurable by barcode role, mode or sample. Read names and alignment tags retain configured barcode identities; output alignment tags are relevant to BAM/CRAM, not FASTQ.
+
+BAM/CRAM auxiliary tag retention is optional; see [configuration](configuration.md). Unordered output does not guarantee stable numeric read-name counters between runs.
 
 The output directory contains demultiplexed reads, configured QC statistics, barcode counts, logs, and optional PNG/PDF dashboards. Execution archives the run configuration and the resolved configuration (`_unidex_run_config.json`, `_unidex_resolved_config.json`); direct workbook execution also archives the submitted workbook. Keep these together. Successful processing does not establish correct downstream alignment or methylation calls.
 

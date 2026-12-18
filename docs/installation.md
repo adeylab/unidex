@@ -21,19 +21,27 @@ The build script configures and builds with CMake/Ninja, runs the C++ tests, and
 
 The development module is `unidex/cpp-dev`; it must expose the correct executable, installation root and Python environment. The default `unidex` module is still Perl 0.2. Always check `which unidex` and `unidex --build-info` after changing modules.
 
-## Proposed candidate deployment
+## RC3 candidate installation and qualification
 
-Release candidate: `2.0.0-rc2`. Release qualification checklist:
+The candidate is `2.0.0-rc3`. Build from its recorded release commit, not a mutable development checkout. Use GCC 11.4 and the compatible UniDex dependency environment on the Adey cluster. `environment.yml` describes dependencies; workbook generation/import also requires openpyxl, and qualification helpers may require rapidfuzz. Confirm these imports in the selected Python environment. Use the existing CMake/Ninja build infrastructure and run CTest before installation.
 
-- Confirm Git working-tree changes and review the deletion of `tn5_ult_plate1` and all references to that name. Retain historical configurations outside active registry definitions; do not silently change archived evidence.
-- Validate syntax for global and mode JSON. Reconcile run schema with native path override support if still outstanding. Confirm the new workbook layout generates correctly and that the custom partition cell in Advanced Settings imports correctly. Check representative native configuration resolution and a limited execution where necessary.
-- Verify documentation against the installed CLI, and distinguish revised defaults from archived reference runs.
-- Verify recommendation application safeguards before promoting any automated application feature. Do not advertise unverified native application support.
-- Commit reviewed changes and run the existing build/acceptance suite. Review outputs before tagging.
+CMake installs the executable into `bin/`; a complete runtime installation must additionally contain the tracked global configuration (`unidex.json`), `configuration/` (including platform profiles and workbook templates), `indexes/`, `modes/`, `schemas/`, `qualification/`, `reporting/`, examples and user documentation. The package manifest is reviewed and tested during release qualification. Do not distribute benchmark binaries, development build products, or private run data in the normal runtime package.
 
-Install the candidate into a distinct versioned prefix and create a version-specific module that points to that prefix (binary, configuration, modes, indexes, schemas, Python helpers and reporting assets). Set the module's installation root/environment variables according to the tested development module. Do not point a versioned module at a mutable development checkout. The precise packaging and modulefile commands must be verified against the cluster's installation conventions before deployment.
+On Ravnica, the proposed versioned prefix is `/home/groups/ravnica/src/unidex-2.0.0-rc3` and the proposed module is `unidex/2.0.0-rc3`. These are release deployment targets, not assertions that installation has occurred. Following successful deployment:
 
-Keep Perl 0.2 as the default until the candidate has been accepted. A version-specific module permits side-by-side use and straightforward rollback. Do not overwrite the old Perl README/configuration in its separate checkout. Back up local settings before installation or upgrade.
+```bash
+module unload unidex
+module load unidex/2.0.0-rc3
+command -v unidex
+unidex --version
+unidex --build-info
+unidex --list-modes
+unidex --list-indexes
+```
+
+The module must select the versioned executable and set `UNIDEX_ROOT`, `UNIDEX_ENV`, and `UNIDEX_PYTHON` appropriately. Test dependency resolution from an ordinary shell without an inherited `LD_LIBRARY_PATH`. Prefer verified embedded runtime paths or process-local dependency setup rather than modifying library search paths globally (which can interfere with unrelated tools such as SSH).
+
+Keep the Perl 0.2 default and earlier versioned installations intact during RC3 verification. Roll back by unloading RC3 and loading the prior module; no in-place replacement of previous release resources is required. Back up local settings before any upgrade. Release qualification includes CLI/version checks, runtime resource discovery, representative Illumina and Ultima execution, output integrity, calibration, progress and scratch cleanup.
 
 ## Configuration administration
 

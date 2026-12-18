@@ -29,9 +29,22 @@ For command-line users, create a JSON file containing at minimum `{"run":"RUN_NA
 - [Installation and release](docs/installation.md): dependencies, building, module deployment and acceptance.
 - [Validation and limitations](docs/validation.md): real-data evidence, revised defaults and remaining limitations.
 
+## Performance and execution
+
+RC3 introduces parallel physical input, shared BGZF decoding, compact molecular processing, native libdeflate BGZF output, a persistent execution pipeline and automatic empirical resource calibration. For eligible unordered FASTQ workloads, `--execute` automatically calibrates within the configured thread ceiling and then processes the complete input. See [calibration](docs/automatic_calibration.md).
+
+For routine demultiplexing followed by alignment, prefer BGZF FASTQ (compression level 1 is a performance-oriented choice). Unaligned BAM and reference-free unaligned CRAM remain supported. See [output guidance](docs/output_performance.md).
+
+Monitor an active run from another terminal with `unidex --progress /path/to/output --watch`. Progress reporting is enabled by default. See [live progress](docs/live_progress.md).
+
+Sustained P11 benchmarks on a 64-thread node reached 0.831–1.240 million input read sets/s with local NVMe output across six scenarios, including a synthetic 96-group scenario. Network filesystem output was slower and workload-dependent. These are measured rates excluding calibration, not full-wafer guarantees. See [validation](docs/validation.md).
+
+- [RC3 release notes](docs/releases/2.0.0-rc3.md)
+- [Custom modes](docs/custom_modes.md) and [Excel mode designer](docs/mode_designer.md)
+
 ## Release status
 
-Development release candidate (version 2.0.0-rc2). Real-data validation covers 10 bp s3-based sciMET Illumina and 8 bp SCALE-based sciMET Ultima. Revised defaults are not identical to the reference configurations. The standalone s3 mode and SCALE-based Illumina mode require representative data for empirical qualification. The original Perl version remains separate; do not replace its default module during candidate deployment.
+Development release candidate (version 2.0.0-rc3). Historical real-data validation covers 10 bp s3-based sciMET Illumina and 8 bp SCALE-based sciMET Ultima. Revised defaults are not identical to the reference configurations. The standalone s3 mode and SCALE-based Illumina mode require representative data for empirical qualification. The original Perl version remains separate; do not replace its default module during candidate deployment.
 
 ## Pre-execution inspection and validation
 

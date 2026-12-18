@@ -41,27 +41,6 @@ metadata/header extensions or every possible mode. They do not establish a
 full-wafer sustained throughput guarantee. No further standalone output
 performance experiments are planned.
 
-## Output resource policy and integration handoff
+## Integrated release behavior
 
-- FASTQ: retain qualified direct compact serialization, native libdeflate
-  BGZF/gzip, conventional BGZF support, terminal EOF and physical validation.
-- CRAM: shared codec queue depth 16; quarter-budget allocation capped at 16
-  for a single-input, unpartitioned, single-mode CRAM run and at 8 otherwise.
-  Independent direct CRAM closes use up to 8 workers within the available
-  post-processing budget, with coordinator-owned accounting. Serial/ordered
-  and buffered-spool paths keep their existing safeguards.
-- CRAM M4K: the 4096-bundle processing-slice policy is restricted to relaxed,
-  partitioned CRAM with multiple inputs, exactly 64 threads and sufficient
-  batch capacity. It reduced CPU cost in the tested Ultima workload by 21.4%,
-  with a 23.8% higher peak RSS and only 2.7% higher throughput. This is a
-  provisional scoped processing policy, to reconcile with the P09 engine and
-  master preflight allocator, not a global change to molecular processing.
-- BAM: retain the qualified reference implementation; parallel submission and
-  the experimental BAM optimization bundle were slower and are not adopted.
-- Remove E01/E02 environment overrides and rejected experimental code.
-  Existing development benchmark instrumentation is not enabled in release
-  execution and is outside this cleanup.
-- Master integration: merge output changes with the accepted processing
-  engine, preserve explicit thread budgets and ordering, implement preflight
-  calibration/automatic execution, then run release-scale integrated regression
-  including new modes, naming templates and metadata features.
+RC3 retains the qualified native BGZF/gzip writer and optimized CRAM codec allocation. BAM remains a compatibility option. Automatic empirical calibration is available for eligible unordered persistent-pipeline FASTQ workloads, not BAM/CRAM output. See [automatic calibration](automatic_calibration.md) and [integrated benchmark evidence](validation.md). The P10 measurements above use physical output records/s and should not be directly compared with P11 input read sets/s.
