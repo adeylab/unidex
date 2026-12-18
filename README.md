@@ -1,61 +1,55 @@
-# unidex
-Universal demultiplexer for Adey Lab
+# UniDex 2
 
-Adjust default parameters in the unidex.cfg file to reflect paths and excutables to match your system.
+Universal, configuration-driven demultiplexing of combinatorially indexed sequencing libraries. UniDex supports Illumina and Ultima inputs, Excel or JSON run configurations, barcode recognition, trimming, annotation and configurable output. The C++ implementation replaces the legacy Perl implementation.
 
-Next, create a line in the config file for your application. Details are in the header for the file for how to set up a mode.
+## Quick start
 
+### 1. Load UniDex
 
-## Usage:
+On Ravnica:
+
+```bash
+module unload unidex
+module load unidex/2.0.0-rc3
 ```
-unidex [options]
+
+For other installations, see the [installation guide](docs/installation.md).
+
+### 2. Create a run workbook
+
+```bash
+unidex --list-modes
+unidex --generate-config sciMETv3_Illumina --output run.xlsx
 ```
-### Info Options:
+
+Replace the example mode with the one appropriate for your library (for example, `sciMET_ultima_UG100` for the corresponding Ultima assay). Open the workbook in Excel, enter the run name, review input/output locations and barcode selections, and save it. Blank overrides inherit configured defaults. Select the actual barcode families used in library preparation.
+
+### 3. Execute
+
+```bash
+unidex --run-config run.xlsx --execute
 ```
-  -L          List modes present in the mode config file
-              Can specifiy a different mode file with -m and it will list modes in that file.
-  -I  [MODE]  Provide info on one or more comma separated modes as detailed in the specified
-              modes file (-m or default).
+
+This is the normal production command. UniDex resolves and validates your configuration, discovers and preflights the sequencing inputs, automatically calibrates resource allocation for eligible workflows, and executes the run. No separate validation, discovery, preflight or calibration command is required. The output directory must not already exist.
+
+### 4. Monitor and review
+
+Optional, from another terminal (replace the path with your configured output directory):
+
+```bash
+unidex --progress /path/to/output --watch
 ```
-### Run Options:
-```
-  -R  [STR]   Run Folder (where fastq files are present)
-  -M  [LIST]  Mode list - modes must be specified in the modes.cfg file
-              Modes must be comma separated and will demultiplex in specified order listed.
-  -l          Delayed mode. Will wait until fastq files are propagated
-              in the specified fastq directory (-r), then will run.
-              Only works when specifying run name, not individual fastq files.
-```
-### Default Options:
-```
-  -O  [STR]   Output folder (def = run name, -R)
-  -d  [INT]   Max allowed hamming distance (def = 2)
-```
-### Default Locations:
-Defaults are specified in unidex.cfg, can be overridden here.
-```
-  -r  [PATH]  Fastq folder full path
-  -o  [PATH]  Output folder
-  -m  [STR]   Mode config file
-```
-### Fastq Input (default = auto detect):
-```
-  -1  [STR]   Read 1 fastq
-  -2  [STR]   Index 1 fastq
-  -3  [STR]   Index 2 fastq
-  -4  [STR]   Read 2 fastq
-```
-### Other Options:
-```
-  -A  [STR]   Annotation file(s), comma separated with mode specified
-              If only one mode is specified, then it will default to that mode
-              [mode1]=[annot_file1],[mode2]=[annot_file2],etc... OR
-                          First column of annot file designates mode for thast annot
-  -u          Only report a read to the first mode that it matches (def = all)
-  -n  [INT]   Only process the first n reads of the input fastq (def = all)
-  -c  [STR]   File for compressing base triplets in reads names. (def = in unidex.cfg file)
-              It is strongly discouraged to use a different file for this.
-  -g  [STR]   Gzip command (def = in unidex.cfg file)
-  -z  [STR]   Zcat command (def = in unidex.cfg file)
-  -V          Verbose / debug mode (outputs to STDERR)
-```
+
+After completion, review the demultiplexed reads, assignment statistics, barcode counts and QC reports. For demultiplexing followed by alignment, BGZF FASTQ is recommended; unaligned BAM and reference-free unaligned CRAM are also supported.
+
+## Documentation
+
+- [User guide](docs/user_guide.md): routine Illumina and Ultima workflows, output and troubleshooting.
+- [Excel workbook guide](docs/excel_configuration.md): selecting inputs, barcodes and samples.
+- [Installation](docs/installation.md): installation outside the preconfigured cluster module.
+- [Advanced documentation](docs/advanced.md): optional inspection, JSON, custom modes, calibration controls, output details and validation evidence.
+- [RC3 release notes](docs/releases/2.0.0-rc3.md).
+
+## Release status
+
+Current release candidate: **v2.0.0-rc3**. The C++ implementation is the primary repository version. The [legacy Perl branch](https://github.com/adeylab/unidex/tree/archive/perl) is retained for historical use; existing cluster Perl installations are unaffected. See [validation and limitations](docs/validation.md) for the scope of release qualification. The unversioned Ravnica module still selects Perl; load the explicit RC3 module as shown above.

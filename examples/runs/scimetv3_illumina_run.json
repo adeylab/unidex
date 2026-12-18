@@ -1,0 +1,26 @@
+{
+    "_comment": "Illustrative sciMETv3 Illumina run. Input and output directories are automatically derived from the run name and global defaults. Populate the appropriate index sets.",
+    "schema_version": 1,
+    "run": "261208_ABC1234",
+    "mode": "sciMETv3_Illumina",
+    "processing": {
+        "threads": 32
+    },
+    "barcodes": {
+        "index1": {
+            "indexes": []
+        },
+        "index2": {
+            "indexes": []
+        },
+        "index3": {
+            "indexes": []
+        }
+    },
+    "output": {
+        "format": "fastq"
+    },
+    "slack": {
+        "enabled": true
+    }
+}
