@@ -332,3 +332,42 @@ TEST_CASE(
 
     REQUIRE(budget.effective_threads() >= 1);
 }
+
+#include "unidex/automatic_calibration.hpp"
+#include <filesystem>
+#include <fstream>
+
+TEST_CASE("P11 production calibration controls parse exact unsigned tuples", "[resource_planner][calibration]") {
+    using unidex::calibration_detail::parse_allocation;
+    const auto parsed=parse_allocation("8,0,24,4");
+    REQUIRE(parsed.reader_teams==8);
+    REQUIRE(parsed.bgzf_input_codec_workers==0);
+    REQUIRE(parsed.application_workers==24);
+    REQUIRE(parsed.writer_threads==4);
+    for (const auto* invalid : {"", "8,0,24", "8,0,24,4,5", "8,0,24,", "-1,0,24,4", "8,a,24,4", "8,0,24,4x", "8, 0,24,4"}) {
+        REQUIRE_THROWS(parse_allocation(invalid));
+    }
+}
+
+TEST_CASE("P11 private calibration scratch cleans after success and exception", "[resource_planner][calibration]") {
+    using unidex::calibration_detail::Scratch;
+    namespace fs=std::filesystem;
+    fs::path path;
+    {
+        Scratch scratch(fs::temp_directory_path());
+        path=scratch.path;
+        std::ofstream(path/"sample")<<"temporary";
+        REQUIRE(fs::exists(path/"sample"));
+        scratch.clean();
+        REQUIRE_FALSE(fs::exists(path));
+    }
+    try {
+        Scratch scratch(fs::temp_directory_path());
+        path=scratch.path;
+        fs::create_directory(path/"nested");
+        std::ofstream(path/"nested"/"sample")<<"temporary";
+        throw std::runtime_error("test failure");
+    } catch (const std::runtime_error&) {
+        REQUIRE_FALSE(fs::exists(path));
+    }
+}

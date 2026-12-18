@@ -696,7 +696,7 @@ generate_allocation_candidates(
             writers
         );
 
-        add(
+        if (readers < workload.input_groups) add(
             "reader_fanin",
             readers + 1,
             bgzf,

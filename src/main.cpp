@@ -9,6 +9,7 @@
 #include "unidex/input_discovery.hpp"
 #include "unidex/input_preflight.hpp"
 #include "unidex/serial_execution.hpp"
+#include "unidex/automatic_calibration.hpp"
 #include "unidex/assay_compiler.hpp"
 #include "unidex/molecular_qualification.hpp"
 #include "unidex/output_compiler.hpp"
@@ -219,6 +220,8 @@ int main(int argc, char** argv)
     bool execute = false;
 
     std::uint64_t max_records_per_group = 0;
+    bool skip_calibration = false, calibration_only = false;
+    std::string manual_allocation;
 
     std::uint64_t preflight_records = 1000;
     std::size_t preflight_workers = 4;
@@ -392,6 +395,14 @@ int main(int argc, char** argv)
         "Execute demultiplexing and configured reporting"
     )->needs(run_config_option);
 
+    auto* skip_option = app.add_flag("--skip-calibration", skip_calibration,
+        "Use deterministic allocation without empirical calibration")->needs(execute_option);
+    auto* calibration_option = app.add_flag("--calibration-only", calibration_only,
+        "Evaluate allocations without producing sequencing outputs")->needs(execute_option);
+    auto* allocation_option = app.add_option("--allocation", manual_allocation,
+        "Reader teams,BGZF input codecs,application workers,writers")->needs(execute_option);
+    skip_option->excludes(calibration_option)->excludes(allocation_option);
+    calibration_option->excludes(allocation_option);
     execute_option->excludes(show_config_option);
     execute_option->excludes(resolve_config_option);
     execute_option->excludes(validate_config_option);
@@ -544,6 +555,10 @@ int main(int argc, char** argv)
     for (auto& value : normalized) normalized_argv.push_back(value.data());
     normalized_argv.push_back(nullptr);
     CLI11_PARSE(app, static_cast<int>(normalized.size()), normalized_argv.data());
+    if (allocation_option->count() && manual_allocation.empty()) {
+        std::cerr << "ERROR: --allocation requires four integers\n";
+        return EXIT_FAILURE;
+    }
     if (export_mode == "/:") {
         generate_mode_designer = true;
         export_mode.clear();
@@ -1066,14 +1081,18 @@ int main(int argc, char** argv)
                 try {
 
                     report =
-                        unidex::execute_serial(
-                            merged,
-                            max_records_per_group
+                        unidex::execute_with_calibration(
+                            merged, max_records_per_group,
+                            skip_calibration, calibration_only, manual_allocation
                         );
+                    if (calibration_only) {
+                        std::cout << report.dump(4) << '\n';
+                        return EXIT_SUCCESS;
+                    }
 
                 } catch (...) {
 
-                    if (!merged.modes.empty()) {
+                    if (!calibration_only && !merged.modes.empty()) {
 
                         unidex::notify_slack(
                             merged.installation_root,

@@ -694,7 +694,9 @@ Json execute_serial(
     const MergedRun& merged,
     std::uint64_t max_records_per_group,
     const std::optional<ExecutionAllocation>&
-        execution_allocation
+        execution_allocation,
+    const std::vector<std::string>& calibration_groups,
+    const Json& calibration_report
 )
 {
     const auto start = Clock::now();
@@ -770,8 +772,10 @@ Json execute_serial(
     std::cerr
         << "UniDex: discovering input\n";
 
-    const auto manifest =
-        discover_input(merged);
+    auto manifest = discover_input(merged);
+    const bool calibration_sample = !calibration_groups.empty();
+    if (calibration_sample && (!execution_allocation || !max_records_per_group))
+        throw std::logic_error("Calibration requires typed allocation and bounded sample");
 
     const bool ultima =
         manifest.platform == "ultima"
@@ -871,6 +875,13 @@ Json execute_serial(
         reconcile_tier_pcr_annotations(selected, manifest);
     }
 
+    if (calibration_sample) {
+        const std::set<std::string> wanted(calibration_groups.begin(), calibration_groups.end());
+        manifest.groups.erase(std::remove_if(manifest.groups.begin(), manifest.groups.end(),
+            [&](const auto& g) { return !wanted.count(g.id); }), manifest.groups.end());
+        if (manifest.groups.size() != wanted.size() || wanted.size() != calibration_groups.size())
+            throw std::runtime_error("Calibration input group selection mismatch");
+    }
     std::cerr
         << "UniDex: preflight of "
         << manifest.groups.size()
@@ -5031,8 +5042,8 @@ Json execute_serial(
         );
     }
 
-    std::cerr
-        << "UniDex: validating staged outputs\n";
+    if (!calibration_sample)
+        std::cerr << "UniDex: validating staged outputs\n";
 
     p08j_timing["accounting_and_cells_seconds"] =
         elapsed(p08j_accounting_start);
@@ -5043,7 +5054,8 @@ Json execute_serial(
     // every staged member. The CRAM codec pool still exists until run exit.
     const auto p08_validation_workers = p08_enabled && p08_writer_threads
         ? std::min<std::size_t>({32, total_threads-codec_workers, partition_options.maximum_open_files}) : 1;
-    partitions.validate_outputs(p08_validation_workers);
+    if (!calibration_sample)
+        partitions.validate_outputs(p08_validation_workers);
 
     validation_seconds =
         elapsed(validation_start);
@@ -5880,6 +5892,13 @@ Json execute_serial(
     report["architecture_file"] =
         "_unidex_architecture.json";
 
+    if (calibration_sample) {
+        report["status"] = "calibration_sample_complete";
+        report["published"] = false;
+        return report; // private staging directory is removed by calibration owner
+    }
+    if (!calibration_report.is_null())
+        report["calibration"] = calibration_report;
     report["status"] = "complete";
 
     report["published"] = true;

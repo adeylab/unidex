@@ -5,6 +5,8 @@
 #include <optional>
 
 #include <cstdint>
+#include <vector>
+#include <string>
 
 namespace unidex {
 
@@ -18,7 +20,9 @@ nlohmann::json execute_serial(
     const MergedRun& merged,
     std::uint64_t max_records_per_group = 0,
     const std::optional<ExecutionAllocation>&
-        execution_allocation = std::nullopt
+        execution_allocation = std::nullopt,
+    const std::vector<std::string>& calibration_groups = {},
+    const nlohmann::json& calibration_report = nullptr
 );
 
 } // namespace unidex

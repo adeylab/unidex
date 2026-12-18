@@ -116,7 +116,10 @@ USAGE
   unidex --run-config FILE [FILE ...] ACTION [OPTIONS]
 
 ACTIONS (choose one, except architecture may be combined with resolution)
-  --execute             Demultiplex and produce configured reports
+  --execute             Demultiplex (automatic calibration when eligible)
+  --skip-calibration    Use deterministic allocation without sampling
+  --calibration-only   Report recommended allocation; no sequencing output
+  --allocation R,C,A,W  Manual reader teams, BGZF codecs, application workers, writers
   --show-config         Display merged configuration
   --resolve-config      Materialize defaults and resolve barcode whitelists
   --validate            Resolve and check semantic validity
