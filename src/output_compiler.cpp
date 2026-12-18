@@ -143,6 +143,14 @@ compile_read_groups(
     std::map<std::string, std::string> groups;
 
     if (!tags.contains("RG")) {
+        if (parse_alignment_tag_retention(config.at("output")).includes("RG")) {
+            if (options.input_read_groups.size() > options.maximum_read_groups)
+                throw std::invalid_argument("Too many inherited input read groups");
+            for (const auto& rg : options.input_read_groups) {
+                validate_header_value(rg);
+                groups.emplace(rg, rg);
+            }
+        }
         return groups;
     }
 

@@ -966,6 +966,7 @@ void extract_trimmed_record_into(
     output.header_comment = record.header_comment;
 
     output.read_group = record.read_group;
+    output.inherited_tags = record.inherited_tags;
 
     output.alignment_flags = record.alignment_flags;
 

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <limits>
 #include <stdexcept>
+#include <set>
 
 namespace unidex {
 
@@ -508,6 +509,21 @@ void AlignmentWriter::write(
     ) {
 
         impl_->append_tag(tag, value);
+    }
+
+    if (record.inherited_tags) {
+        std::set<std::string> seen;
+        for (const auto& tag : *record.inherited_tags) {
+            if (tag.name == "RG" || record.string_tags.contains(tag.name)) continue;
+            validate_tag(tag.name, "");
+            if (!seen.insert(tag.name).second || tag.typed_payload.empty()
+                || tag.typed_payload.size() - 1 > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                throw std::runtime_error("Invalid inherited auxiliary tag: " + tag.name);
+            if (bam_aux_append(impl_->record, tag.name.c_str(), tag.typed_payload.front(),
+                static_cast<int>(tag.typed_payload.size()-1),
+                reinterpret_cast<const std::uint8_t*>(tag.typed_payload.data()+1)) != 0)
+                throw std::runtime_error("Cannot append inherited auxiliary tag: " + tag.name);
+        }
     }
 
     if (

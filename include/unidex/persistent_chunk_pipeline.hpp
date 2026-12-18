@@ -91,6 +91,7 @@ struct P08ChunkOptions {
     std::uint64_t per_group_limit = 0;
     BundleReaderOptions readers;
     bool defer_fastq_decode = false;
+    std::atomic<std::size_t>* progress_eof_groups = nullptr;
 };
 
 struct P08ChunkStats {
@@ -261,6 +262,8 @@ P08ChunkStats run_p08_chunks(
                             if (result.completion != GroupReadCompletion::Reading) break;
                         }
                         stats.completion[gi] = group_read_completion_name(reader.completion());
+                        if(options.progress_eof_groups && reader.completion()==GroupReadCompletion::Eof)
+                            options.progress_eof_groups->fetch_add(1,std::memory_order_relaxed);
                         --active_groups;
                     }
                 } catch (...) { fail(std::current_exception()); }

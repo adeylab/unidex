@@ -1190,7 +1190,7 @@ InputManifest discover_input(
         };
 
         if (
-            result.platform == "ultima"
+            ultima_pcr_enabled(first.at("input"))
             && result.format == "cram"
         ) {
 
@@ -1311,6 +1311,8 @@ InputManifest discover_input(
 
             || input.at("format") != result.format
 
+            || ultima_pcr_enabled(input) != ultima_pcr_enabled(first.at("input"))
+
             || input.at("discovery")
                 .at(result.platform)
                     != result.discovery_settings
@@ -1344,7 +1346,8 @@ InputManifest discover_input(
 
         discover_illumina(result);
 
-    } else if (result.platform == "generic") {
+    } else if (result.platform == "generic"
+               || !ultima_pcr_enabled(first.at("input"))) {
 
         discover_generic(result);
 

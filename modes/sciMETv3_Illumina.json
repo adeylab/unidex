@@ -89,12 +89,12 @@
     ],
     "R2": [
       {
-        "_comment": "Identify the inline Tn5 barcode jointly with the downstream mosaic end.",
+        "_comment": "Identify the inline Tn5 barcode without matching the mosaic end.",
         "type": "barcode",
         "id": "index3"
       },
       {
-        "_comment": "Retain the genomic insert following the recognized mosaic end.",
+        "_comment": "Extract the sequence following the recognized barcode; fixed trimming below removes the next 20 bases.",
         "type": "insert",
         "id": "insert_R2",
         "length": "remaining"
@@ -115,7 +115,7 @@
   },
   "trimming": {
     "R2": {
-      "_comment": "Remove the first genomic base following the mosaic end because it is typically low quality.",
+      "_comment": "Unconditionally trim 20 bases immediately following the recognized Tn5 barcode.",
       "trim_5prime": 20
     }
   },
@@ -145,5 +145,5 @@
       }
     }
   },
-  "_comment": "Derived from the s3 read architecture. Index sets, mosaic end identity, and sequencing orientation must be confirmed for sciMETv3 Illumina."
+  "_comment": "Derived from the s3 read architecture. Index sets and sequencing orientation must be confirmed for sciMETv3 Illumina."
 }

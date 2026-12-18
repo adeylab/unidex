@@ -1,5 +1,7 @@
 #pragma once
 
+#include "unidex/inherited_alignment_tags.hpp"
+
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -39,6 +41,8 @@ struct OutputRecord {
         std::string,
         std::string
     > string_tags;
+
+    InheritedAlignmentTagsPtr inherited_tags;
 };
 
 

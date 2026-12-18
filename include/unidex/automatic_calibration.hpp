@@ -57,7 +57,7 @@ inline bool legacy_override() {
 }
 }
 inline nlohmann::json execute_with_calibration(MergedRun run, std::uint64_t production_cap,
-    bool skip, bool only, const std::string& manual) {
+    bool skip, bool only, const std::string& manual, ProgressReporter* progress = nullptr) {
     using namespace calibration_detail;
     using Clock=std::chrono::steady_clock;
     const auto begin=Clock::now();
@@ -94,7 +94,7 @@ inline nlohmann::json execute_with_calibration(MergedRun run, std::uint64_t prod
             meta["selected_reserved_threads"]=allocation->reserved_threads(w);
         }
         if(only) {meta["status"]="calibration_only_complete";meta["published"]=false;return meta;}
-        return execute_serial(run,production_cap,allocation,{},meta);
+        return execute_serial(run,production_cap,allocation,{},meta,progress);
     };
     if(legacy_override()) {
         if(skip||only||!manual.empty()) throw std::runtime_error("Calibration controls conflict with legacy development allocation overrides");
@@ -171,6 +171,7 @@ inline nlohmann::json execute_with_calibration(MergedRun run, std::uint64_t prod
         throw std::runtime_error("Physical preflight failed before calibration: "+preflight.dump(2));
     meta["full_input_preflight_passed"]=true;
     // Sample on the production output filesystem, not on a faster unrelated scratch device.
+    if(progress) progress->phase("calibrating");
     Scratch scratch(manifest.output_directory.parent_path());
     std::vector<CalibrationMeasurement> measurements;
     std::optional<std::uint64_t> sample_count;

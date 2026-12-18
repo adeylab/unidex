@@ -36,6 +36,14 @@
         "dashboard": {
             "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/dashboard"
         },
+        "progress": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "interval_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}
+            },
+            "additionalProperties": false
+        },
         "logging": {
             "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/logging"
         },

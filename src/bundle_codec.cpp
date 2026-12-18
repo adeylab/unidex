@@ -10,7 +10,7 @@ namespace unidex {
 
 namespace {
 
-constexpr std::string_view magic = "UDB1";
+constexpr std::string_view magic = "UDB2";
 
 [[noreturn]]
 void invalid(const std::string& reason)
@@ -325,6 +325,14 @@ void encode_record(
 
         put_bytes(payload, value);
     }
+    const auto count = record.inherited_tags ? record.inherited_tags->size() : 0;
+    if (count > std::numeric_limits<std::uint32_t>::max()) invalid("too many inherited tags");
+    put_u32(payload, static_cast<std::uint32_t>(count));
+    if (record.inherited_tags)
+        for (const auto& tag : *record.inherited_tags) {
+            put_bytes(payload, tag.name);
+            put_bytes(payload, tag.typed_payload);
+        }
 }
 
 OutputRecord decode_record(Cursor& cursor)
@@ -380,6 +388,19 @@ OutputRecord decode_record(Cursor& cursor)
         }
     }
 
+    const auto inherited = cursor.u32();
+    if (inherited > cursor.remaining()/8) invalid("impossible inherited auxiliary tag count");
+    if (inherited) {
+        InheritedAlignmentTags tags;
+        tags.reserve(inherited);
+        for (std::uint32_t i = 0; i < inherited; ++i) {
+            auto name = cursor.string();
+            auto typed = cursor.string();
+            if (name.size() != 2 || typed.empty()) invalid("invalid inherited auxiliary tag");
+            tags.push_back({std::move(name), std::move(typed)});
+        }
+        result.inherited_tags = std::make_shared<const InheritedAlignmentTags>(std::move(tags));
+    }
     return result;
 }
 

@@ -645,3 +645,18 @@ def test_valid_index_selection_forms(indexes):
     }
 
     assert not validate_document(cfg, "run")
+
+
+@pytest.mark.parametrize("selection", ["none", "all", [], ["RG", "RX", "a1"]])
+def test_p12_retention_selection_schema(selection):
+    cfg = load("examples/runs/ultima_run.json")
+    cfg.setdefault("output", {})["retain_input_tags"] = selection
+    cfg.setdefault("input", {}).setdefault("ultima", {})["use_pcr_barcodes"] = False
+    assert_valid(cfg, "run")
+
+
+@pytest.mark.parametrize("selection", ["some", ["RG", "RG"], ["three"], [1], True])
+def test_p12_invalid_retention_selection_schema(selection):
+    cfg = load("examples/runs/ultima_run.json")
+    cfg.setdefault("output", {})["retain_input_tags"] = selection
+    assert_invalid(cfg, "run")

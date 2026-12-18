@@ -173,6 +173,7 @@ inline void decode_fastq_fields(std::string_view header, std::string_view sequen
             static_cast<std::uint8_t>(phred);
     }
 
+    output.inherited_tags.reset();
     output.read_group.reset();
 
     output.alignment_flags = 0;

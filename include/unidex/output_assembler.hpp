@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/barcode_combination.hpp"
+#include "unidex/alignment_tag_retention.hpp"
 #include "unidex/sample_annotation.hpp"
 #include "unidex/output_counter.hpp"
 #include "unidex/output_template.hpp"
@@ -167,6 +168,7 @@ private:
     std::optional<OutputTemplate> name_template_;
 
     std::vector<TagBinding> tags_;
+    AlignmentTagRetention retain_input_tags_;
 };
 
 } // namespace unidex

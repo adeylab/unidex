@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/configuration.hpp"
+#include "unidex/progress_reporter.hpp"
 #include "unidex/resource_planner.hpp"
 #include <optional>
 
@@ -22,7 +23,8 @@ nlohmann::json execute_serial(
     const std::optional<ExecutionAllocation>&
         execution_allocation = std::nullopt,
     const std::vector<std::string>& calibration_groups = {},
-    const nlohmann::json& calibration_report = nullptr
+    const nlohmann::json& calibration_report = nullptr,
+    ProgressReporter* progress = nullptr
 );
 
 } // namespace unidex

@@ -893,7 +893,7 @@ ResolvedRun resolve_configuration(
         // nucleotide matcher. Resolve here to catch configuration errors
         // without opening sequencing input.
         const auto ultima = mode.configuration.at("input").value("ultima", Json::object());
-        if (mode.configuration.at("input").value("platform", std::string()) == "ultima") {
+        if (ultima_pcr_enabled(mode.configuration.at("input"))) {
             std::set<std::string> compatible;
             std::set<fs::path> compatible_paths;
             const auto validate_pcr = [&](const Json& selection) {

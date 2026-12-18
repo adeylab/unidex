@@ -696,7 +696,8 @@ Json execute_serial(
     const std::optional<ExecutionAllocation>&
         execution_allocation,
     const std::vector<std::string>& calibration_groups,
-    const Json& calibration_report
+    const Json& calibration_report,
+    ProgressReporter* progress
 )
 {
     const auto start = Clock::now();
@@ -778,7 +779,7 @@ Json execute_serial(
         throw std::logic_error("Calibration requires typed allocation and bounded sample");
 
     const bool ultima =
-        manifest.platform == "ultima"
+        ultima_pcr_enabled(config.at("input"))
         && manifest.format == "cram";
 
     const bool alignment_input =
@@ -974,6 +975,12 @@ Json execute_serial(
         // Generic alignment header metadata.
 
         auto mode_output_options = output_options;
+        if (alignment_input && parse_alignment_tag_retention(
+                selected.configuration.at("output")).includes("RG")) {
+            for (const auto& group : preflight.at("groups"))
+                for (const auto& rg : group.at("header_read_groups"))
+                    mode_output_options.input_read_groups.insert(rg.get<std::string>());
+        }
 
         if (alignment_input && !ultima) {
 
@@ -1370,6 +1377,10 @@ Json execute_serial(
     BundleReaderOptions reader_options;
 
     reader_options.alignment.threads = 1;
+    if (alignment_input)
+        for (const auto& selected : resolved.modes)
+            reader_options.alignment.retain_input_tags.merge(
+                parse_alignment_tag_retention(selected.configuration.at("output")));
 
     if (shared_cram_input && shared_codec_pool) {
 
@@ -1586,6 +1597,18 @@ Json execute_serial(
     };
 
     const auto processing_start = Clock::now();
+    if(progress) {
+        Json total=nullptr;
+        uint64_t sum=0;
+        bool known=!manifest.groups.empty() && !max_records_per_group;
+        for(const auto& group:manifest.groups) {
+            const auto& m=group.ultima_metadata;
+            if(!m.is_object() || !m.contains("vendor_total_reads") || !m.at("vendor_total_reads").is_number_unsigned()) { known=false; break; }
+            sum+=m.at("vendor_total_reads").get<uint64_t>();
+        }
+        if(known && sum) total=limit?std::min(sum,limit):sum;
+        progress->begin(manifest.groups.size(),total);
+    }
 
     p08j_timing["startup_seconds"] = elapsed(start);
 
@@ -2055,7 +2078,9 @@ Json execute_serial(
     P08WriterStats p08_writer_stats;
     std::size_t p08_writer_threads=0, p08_bgzf_codec_workers=0, p08_bgzf_io_reserve=0;
     double p08_writer_drain_seconds=0;
+    std::atomic<std::size_t> progress_eof_groups{0};
     P08ChunkOptions p08_options;
+    if(progress) p08_options.progress_eof_groups=&progress_eof_groups;
     std::size_t p08_capped_groups = 0;
     std::uint64_t p08_fragments = 0, p08_fragment_bytes = 0,
         p08_fragment_text_bytes = 0;
@@ -3375,6 +3400,7 @@ Json execute_serial(
             if (routed) add_count(stats, "emitted_bundles", routed);
             add_count(stats, "retained_bases", result.bases);
 
+            if(progress) progress->update(physical,assigned,emitted,written_records_total,false,progress_eof_groups.load(std::memory_order_relaxed));
             if (notify_progress && Clock::now()-last_progress >= progress_interval) {
                 unidex::notify_slack(resolved.installation_root, config, "progress",
                     "*UniDex progress: " + resolved.name + "*"
@@ -4277,6 +4303,8 @@ Json execute_serial(
             while (collect_output(false)) {
             }
 
+            if(progress) progress->update(physical,assigned,emitted,written_records_total,false,relaxed_pipeline->exhausted_groups());
+
             // Preserve lifecycle progress reporting
             // without a per-record coordinator check.
 
@@ -4355,6 +4383,7 @@ Json execute_serial(
 
 
         if (batch_cursor == batch.size()) {
+            if(progress) progress->update(physical,assigned,emitted,written_records_total,false,reader.exhausted_groups());
 
             if (!refill_batch()) {
 
@@ -4961,6 +4990,12 @@ Json execute_serial(
         }
     }
 
+    if(progress) {
+        size_t completed=0;
+        for(const auto& g:group_statistics) if(g.value("completion",std::string{})=="eof") ++completed;
+        progress->update(physical,assigned,emitted,written_records_total,true,completed);
+        progress->phase("finalizing");
+    }
     const auto close_start = Clock::now();
     partitions.finalize();
 

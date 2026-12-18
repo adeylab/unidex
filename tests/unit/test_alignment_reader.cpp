@@ -381,3 +381,27 @@ TEST_CASE(
         );
     }
 }
+
+TEST_CASE("Alignment reader captures selected native auxiliary tags", "[alignment][p12]")
+{
+    AlignmentFixture temp;
+    {
+        std::ofstream out(temp.input);
+        out << "@HD\tVN:1.6\tSO:unsorted\n"
+            << "first\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\tRX:Z:ACGT\tZZ:i:123456\tXY:B:i,1,-2,3\n"
+            << "second\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\n";
+    }
+    unidex::AlignmentReaderOptions options;
+    options.retain_input_tags.tags = {"RX", "XY"};
+    unidex::AlignmentReader reader(temp.input, options);
+    unidex::SequencingRecord record;
+    REQUIRE(reader.next(record));
+    REQUIRE(record.inherited_tags);
+    REQUIRE(record.inherited_tags->size() == 2);
+    CHECK(record.inherited_tags->at(0).name == "RX");
+    CHECK(record.inherited_tags->at(0).typed_payload == std::string("ZACGT\0", 6));
+    CHECK(record.inherited_tags->at(1).name == "XY");
+    CHECK(record.inherited_tags->at(1).typed_payload.front() == 'B');
+    REQUIRE(reader.next(record));
+    CHECK_FALSE(record.inherited_tags);
+}

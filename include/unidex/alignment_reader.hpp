@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/sequencing_record.hpp"
+#include "unidex/alignment_tag_retention.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -26,6 +27,8 @@ struct AlignmentReaderOptions {
     std::shared_ptr<hts_tpool> codec_pool;
 
     int codec_queue_size = 8;
+
+    AlignmentTagRetention retain_input_tags;
 };
 
 

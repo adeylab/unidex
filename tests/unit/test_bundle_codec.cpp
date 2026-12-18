@@ -26,6 +26,8 @@ OutputRecord make_record(
         };
 
     result.mate = mate;
+    result.inherited_tags = std::make_shared<const InheritedAlignmentTags>(
+        InheritedAlignmentTags{{"NM", std::string("i\x03\x00\x00\x00", 5)}});
 
     result.read_group = "Z0042";
 
@@ -55,6 +57,9 @@ void check_record(
     CHECK(observed.read_group == expected.read_group);
 
     CHECK(observed.string_tags == expected.string_tags);
+    REQUIRE(bool(observed.inherited_tags) == bool(expected.inherited_tags));
+    if (expected.inherited_tags)
+        CHECK(*observed.inherited_tags == *expected.inherited_tags);
 }
 
 void check_bundle(
@@ -178,7 +183,7 @@ TEST_CASE(
 
     const auto encoded = encode_bundle(original);
 
-    CHECK(encoded.substr(0, 4) == "UDB1");
+    CHECK(encoded.substr(0, 4) == "UDB2");
 
     CHECK(encode_bundle(original) == encoded);
 
@@ -470,4 +475,12 @@ TEST_CASE(
             )
         );
     }
+}
+
+TEST_CASE("Bundle spool supports records without inherited tags", "[bundle_codec][p12]")
+{
+    OutputBundle original;
+    original.first = make_record();
+    original.first.inherited_tags.reset();
+    check_bundle(original, decode_bundle(encode_bundle(original)));
 }

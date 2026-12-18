@@ -229,3 +229,32 @@ Do not use `RG`, replace an existing molecular tag, or add barcode-specific
 fields to a tier annotation tag definition. Lowercase custom tags such as
 `bs` and `lc` are recommended. FASTQ has no alignment-tag fields; use the
 read-name suffix for FASTQ. The legacy annotation interface is unchanged.
+
+### Ultima input without PCR barcode assignments
+
+Set `"input": {"ultima": {"use_pcr_barcodes": false}}` explicitly for
+generic Ultima CRAM filenames (e.g. `001.cram`). The default is true and
+retains vendor PCR discovery. With false, UniDex discovers physical CRAM files
+using the configured Ultima filename patterns/exclusions but bypasses PCR
+filename parsing, vendor metrics thresholds, and required PCR RG validation.
+The PCR-derived barcode role is removed from assignment and read-name barcode
+order, and PCR-dependent generated barcode tags are omitted. PCR-based
+partitioning and PCR tier annotations must be removed from the run configuration.
+An explicit manifest uses the generic JSON input-manifest format in this mode.
+Distinct input files are NOT assigned artificial PCR identities; coincident
+remaining barcode combinations identify the same cell. Use only when that is
+the intended biological interpretation.
+
+### Retaining input BAM/CRAM auxiliary tags
+
+For alignment input and alignment output, set
+`"output": {"retain_input_tags": "none"}` (the existing default behavior),
+`"retain_input_tags": "all"`, or `"retain_input_tags": ["RG", "RX", "NM"]`.
+An empty list is equivalent to none. Missing input tags are omitted.
+UniDex-generated alignment tags take precedence over inherited tags of the same
+name. Input tag values are retained with their native SAM types; inherited
+RG identifiers are declared in output headers when no generated RG binding is
+defined. The output remains unaligned; mandatory SAM fields and alignment
+flags are not controlled by this option. Tags reflect the original record
+rather than being recomputed after trimming. FASTQ cannot represent these
+SAM auxiliary fields, so nonempty retention is restricted to alignment output.

@@ -242,6 +242,7 @@ define("ultima_pcr_selection", obj({
 }, required=("indexes",)))
 
 define("ultima_input", obj({
+    "use_pcr_barcodes": B,
     "prefix": S,
     "minimum_reads": I,
     "identifier_column": S,
@@ -741,6 +742,10 @@ define("output", obj({
     }),
 
     "alignment_tags": ref("alignment_tags"),
+    "retain_input_tags": {"anyOf": [
+        enum("none", "all"),
+        array({"type": "string", "pattern": r"^[A-Za-z][A-Za-z0-9]$"}, unique=True)
+    ]},
 
     "atomic_publish": B,
     "validate_output": B,

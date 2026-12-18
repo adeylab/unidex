@@ -91,6 +91,7 @@ OutputAssembler::OutputAssembler(
     const auto& names = config.at("read_names");
 
     const auto& output = config.at("output");
+    retain_input_tags_ = parse_alignment_tag_retention(output);
 
     auto tier_output = compile_tier_output_annotations(mode);
     annotation_roles_ = std::move(tier_output.roles);
@@ -662,6 +663,21 @@ PreparedOutput OutputAssembler::prepare_impl(
         record.read_group = read_group;
 
         record.string_tags = tags;
+
+        if (retain_input_tags_.enabled() && !metadata_only) {
+            if (!record.read_group && retain_input_tags_.includes("RG"))
+                record.read_group = retained.read_group;
+            if (retained.inherited_tags) {
+                InheritedAlignmentTags selected;
+                for (const auto& tag : *retained.inherited_tags)
+                    if (retain_input_tags_.includes(tag.name)
+                        && !tags.contains(tag.name))
+                        selected.push_back(tag);
+                if (!selected.empty())
+                    record.inherited_tags = std::make_shared<const InheritedAlignmentTags>(
+                        std::move(selected));
+            }
+        }
 
 
         return record;
