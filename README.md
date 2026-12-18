@@ -10,7 +10,7 @@ On Ravnica:
 
 ```bash
 module unload unidex
-module load unidex/2.0.0-rc3
+module load unidex/2.0.0-rc4
 ```
 
 For other installations, see the [installation guide](docs/installation.md).

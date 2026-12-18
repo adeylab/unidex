@@ -143,7 +143,7 @@ target_link_libraries(
 target_compile_definitions(
     unidex
     PRIVATE
-        UNIDEX_VERSION="${PROJECT_VERSION}-rc3"
+        UNIDEX_VERSION="${PROJECT_VERSION}-rc4"
 )
 
 target_compile_options(

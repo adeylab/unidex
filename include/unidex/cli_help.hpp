@@ -9,6 +9,12 @@ inline const std::string overview = R"HELP(UniDex — Universal sequencing demul
 USAGE
   unidex COMMAND [OPTIONS]
 
+QUICK START
+  unidex --generate-config sciMETv3_Illumina --output run.xlsx
+  Complete the Excel workbook and save it.
+  unidex --run-config run.xlsx --execute
+  No separate validation or preflight command is required.
+
 RUN CONFIGURATION & DEMULTIPLEXING
   Configure and process sequencing datasets.
   --generate-config MODE    Create a run configuration workbook
@@ -105,7 +111,7 @@ USAGE
 
 OPTIONS
   --output FILE         Excel output path; default MODE.run_config.xlsx.
-)HELP" + sources + indexes + "\nEXAMPLE\n  unidex --generate-config sciMET_ultima_UG100 --output run.xlsx\n"},
+)HELP" + sources + indexes + "\nEXAMPLE\n  unidex --generate-config sciMET_ultima_UG100 --output run.xlsx\n  Complete and save the workbook, then execute:\n  unidex --run-config run.xlsx --execute\n  Validation, discovery and preflight are automatic.\n"},
 {"--convert-config", R"HELP(CONVERT RUN CONFIGURATION
 Convert between JSON and XLSX run configurations (one mode per workbook).
 
@@ -116,16 +122,19 @@ OPTIONS
   --output FILE         Output path; default input name with opposite extension.
 )HELP" + sources + indexes + "\nEXAMPLE\n  unidex --convert-config run.xlsx --output run.json\n"},
 {"--run-config", R"HELP(RUN CONFIGURATION
-Inspect, validate or execute one or more JSON/XLSX configurations.
+Execute one or more JSON/XLSX run configurations. Optional inspection is available.
+
+ROUTINE EXECUTION
+  unidex --run-config run.xlsx --execute
+  Configuration validation, input discovery and preflight are automatic.
+  Eligible workflows calibrate automatically before processing.
 
 USAGE
   unidex --run-config FILE [FILE ...] ACTION [OPTIONS]
 
 ACTIONS (choose one, except architecture may be combined with resolution)
   --execute             Demultiplex (automatic calibration when eligible)
-  --skip-calibration    Use deterministic allocation without sampling
-  --calibration-only   Report recommended allocation; no sequencing output
-  --allocation R,C,A,W  Manual reader teams, BGZF codecs, application workers, writers
+  (Other actions below are optional diagnostics; not prerequisites.)
   --show-config         Display merged configuration
   --resolve-config      Materialize defaults and resolve barcode whitelists
   --validate            Resolve and check semantic validity
@@ -133,6 +142,11 @@ ACTIONS (choose one, except architecture may be combined with resolution)
   --show-architecture   Display machine-readable architecture
   --discover-input      Discover sequencing files and construct manifest
   --preflight-input     Inspect discovered input groups
+
+ADVANCED EXECUTION OPTIONS (require --execute; mutually exclusive)
+  --skip-calibration    Use deterministic allocation without sampling
+  --calibration-only    Report recommended allocation; no sequencing output
+  --allocation R,C,A,W  Manual reader teams, BGZF codecs, application workers, writers
 
 PROCESSING OPTIONS
   --threads N           Override total thread budget
@@ -153,7 +167,7 @@ CONFIGURATION SOURCES
 )HELP" + sources + indexes + R"HELP(  For execution, configure the index directory in the run configuration instead.
 
 EXAMPLES
-  unidex --run-config run.xlsx --validate
+  unidex --run-config run.xlsx --execute
   unidex --run-config run.xlsx --execute --threads 8
   unidex --run-config sample1.xlsx sample2.xlsx --execute
 )HELP"},

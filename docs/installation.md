@@ -4,7 +4,7 @@
 
 ```bash
 module unload unidex
-module load unidex/2.0.0-rc3
+module load unidex/2.0.0-rc4
 unidex --version
 ```
 
@@ -42,7 +42,7 @@ On Ravnica, the versioned RC3 prefix is `/home/groups/ravnica/src/unidex-2.0.0-r
 
 ```bash
 module unload unidex
-module load unidex/2.0.0-rc3
+module load unidex/2.0.0-rc4
 command -v unidex
 unidex --version
 unidex --build-info

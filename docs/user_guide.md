@@ -2,7 +2,7 @@
 
 ## 1. Load UniDex
 
-On Ravnica, use `module unload unidex` followed by `module load unidex/2.0.0-rc3`. Check `unidex --version` if unsure which version is active. On other systems see [installation](installation.md).
+On Ravnica, use `module unload unidex` followed by `module load unidex/2.0.0-rc4`. Check `unidex --version` if unsure which version is active. On other systems see [installation](installation.md).
 
 ## 2. Prepare a workbook
 
