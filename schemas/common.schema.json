@@ -372,6 +372,9 @@
         "ultima_input": {
             "type": "object",
             "properties": {
+                "use_pcr_barcodes": {
+                    "type": "boolean"
+                },
                 "prefix": {
                     "type": "string",
                     "minLength": 1
@@ -2296,6 +2299,24 @@
                 },
                 "alignment_tags": {
                     "$ref": "https://unidex.local/schemas/common.schema.json#/$defs/alignment_tags"
+                },
+                "retain_input_tags": {
+                    "anyOf": [
+                        {
+                            "enum": [
+                                "none",
+                                "all"
+                            ]
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9]$"
+                            },
+                            "uniqueItems": true
+                        }
+                    ]
                 },
                 "atomic_publish": {
                     "type": "boolean"

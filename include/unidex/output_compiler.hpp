@@ -17,6 +17,8 @@ struct OutputCompilerOptions {
         std::set<std::string>
     > metadata_values;
 
+    std::set<std::string> input_read_groups;
+
     int writer_threads = 1;
 
     // Protect against accidental construction of

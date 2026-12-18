@@ -61,3 +61,17 @@ uses an explicit path for its temporary run configuration.
 
 Custom modes still must satisfy the same platform, input, molecular and output
 compatibility constraints as standard modes.
+
+### Terminal partial End Adapter recognition
+
+An End adapter (`insert.end.method: adapter_or_read_end`) recognizes both a
+complete adapter and an adapter prefix that reaches the 3-prime read end.
+Partial recognition uses the configured matching metric, maximum distance and
+minimum reference overlap; if the minimum overlap is not met, that partial
+observation is not a valid adapter match. The minimum overlap inherits the
+adapter defaults unless overridden. A qualifying distal match sets the retained
+insert boundary, with sequence and qualities trimmed to the same coordinates.
+A partial fragment inside a read does not qualify as a terminal partial match.
+Ambiguous boundaries follow the configured ambiguity policy. This behavior
+is independent of sequencing platform and of separate residual or internal
+adapter cleanup settings.

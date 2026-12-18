@@ -705,3 +705,180 @@ TEST_CASE(
 
     REQUIRE(reader.completed_groups() == 2);
 }
+
+#include <htslib/bgzf.h>
+#include <htslib/thread_pool.h>
+
+TEST_CASE(
+    "BGZF FASTQ preserves complete records across backends",
+    "[fastq][bgzf][differential]"
+)
+{
+    FastqFixture temp;
+
+    std::string contents;
+
+    // Force records to span numerous compressed blocks
+    // and the existing 1 MiB reader buffer.
+    for (int i = 0; i < 15000; ++i) {
+
+        const auto name =
+            "cluster" + std::to_string(i);
+
+        contents +=
+            "@" + name + " 1:N:0:ACGT\r\n"
+            "acgtnMRWSYKVHDBACGTACGTACGTACGT\r\n"
+            "+" + name + "\r\n"
+            + std::string(31, 'I') + "\r\n";
+    }
+
+    // Derive quality length from the actual sequence,
+    // rather than relying on a manually counted value.
+    contents.clear();
+
+    const std::string sequence =
+        "acgtnMRWSYKVHDBACGTACGTACGTACGT";
+
+    for (int i = 0; i < 15000; ++i) {
+
+        const auto name =
+            "cluster" + std::to_string(i);
+
+        contents +=
+            "@" + name + " 1:N:0:ACGT\r\n"
+            + sequence + "\r\n"
+            + "+" + name + "\r\n"
+            + std::string(sequence.size(), 'I')
+            + "\r\n";
+    }
+
+    const auto path = temp.root / "test.bgzf";
+
+    auto* file = bgzf_open(
+        path.c_str(), "w"
+    );
+
+    REQUIRE(file != nullptr);
+
+    const auto written = bgzf_write(
+        file,
+        contents.data(),
+        contents.size()
+    );
+
+    const auto close_status = bgzf_close(file);
+
+    REQUIRE(
+        written ==
+        static_cast<decltype(written)>(
+            contents.size()
+        )
+    );
+
+    REQUIRE(close_status == 0);
+
+    unidex::FastqReaderOptions reference_options;
+
+    reference_options.backend =
+        unidex::FastqBackend::Zlib;
+
+    unidex::FastqReaderOptions test_options;
+
+    test_options.backend =
+        unidex::FastqBackend::Bgzf;
+
+    SECTION("Serial BGZF") {
+    }
+
+    SECTION("Parallel BGZF") {
+
+        test_options.codec_pool =
+            std::shared_ptr<hts_tpool>(
+                hts_tpool_init(4),
+                hts_tpool_destroy
+            );
+
+        REQUIRE(test_options.codec_pool != nullptr);
+    }
+
+    SECTION("Automatic BGZF detection") {
+
+        test_options.backend =
+            unidex::FastqBackend::Automatic;
+    }
+
+    unidex::FastqReader reference(
+        path, reference_options
+    );
+
+    unidex::FastqReader test(
+        path, test_options
+    );
+
+    unidex::SequencingRecord a;
+    unidex::SequencingRecord b;
+
+    std::size_t count = 0;
+
+    while (reference.next(a)) {
+
+        REQUIRE(test.next(b));
+
+        REQUIRE(a.ordinal == b.ordinal);
+        REQUIRE(a.name == b.name);
+        REQUIRE(a.header_comment == b.header_comment);
+        REQUIRE(a.sequence == b.sequence);
+        REQUIRE(a.qualities == b.qualities);
+        REQUIRE(a.read_group == b.read_group);
+        REQUIRE(a.alignment_flags == b.alignment_flags);
+
+        ++count;
+    }
+
+    REQUIRE_FALSE(test.next(b));
+    REQUIRE(count == 15000);
+}
+
+
+TEST_CASE(
+    "Automatic FASTQ backend retains plain and gzip support",
+    "[fastq][bgzf]"
+)
+{
+    FastqFixture temp;
+
+    auto path = temp.write(
+        "plain.fastq", FASTQ_R1
+    );
+
+    SECTION("Conventional gzip") {
+
+        path = temp.write_gzip(
+            "normal.fastq.gz", FASTQ_R1
+        );
+    }
+
+    unidex::FastqReaderOptions options;
+
+    options.backend =
+        unidex::FastqBackend::Automatic;
+
+    unidex::FastqReader reader(path, options);
+
+    unidex::SequencingRecord record;
+
+    REQUIRE(reader.next(record));
+    REQUIRE(record.sequence == "ACGTN");
+
+    REQUIRE(reader.next(record));
+    REQUIRE(record.sequence == "TGCA");
+
+    REQUIRE_FALSE(reader.next(record));
+
+    options.backend =
+        unidex::FastqBackend::Bgzf;
+
+    REQUIRE_THROWS(
+        unidex::FastqReader(path, options)
+    );
+}

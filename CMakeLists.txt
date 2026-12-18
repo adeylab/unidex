@@ -63,10 +63,14 @@ add_library(
     src/input_inspection.cpp
     src/fastq_reader.cpp
     src/sequencing_bundle.cpp
+    src/sequencing_batch.cpp
+    src/sequencing_batch_pool.cpp
+    src/physical_group_batch_reader.cpp
     src/input_discovery.cpp
     src/ultima_discovery.cpp
     src/input_preflight.cpp
     src/serial_execution.cpp
+    src/resource_planner.cpp
     src/qc_collector.cpp
     src/output_record.cpp
     src/bundle_codec.cpp
@@ -79,6 +83,8 @@ add_library(
     src/output_compiler.cpp
     src/output_validation.cpp
     src/fastq_writer.cpp
+    src/fastq_format.cpp
+    src/fastq_fragment.cpp
     src/alignment_writer.cpp
     src/unified_output_writer.cpp
     src/nucleotide_encoding.cpp
@@ -163,14 +169,23 @@ if(BUILD_TESTING)
     add_executable(
         unidex_tests
         tests/unit/test_dependencies.cpp
+        tests/unit/test_resource_planner.cpp
         tests/unit/test_index_registry.cpp
         tests/unit/test_configuration.cpp
         tests/unit/test_resolved_configuration.cpp
         tests/unit/test_alignment_reader.cpp
         tests/unit/test_fastq_reader.cpp
+        tests/unit/test_sequencing_batch.cpp
+        tests/unit/test_sequencing_batch_pool.cpp
+        tests/unit/test_physical_group_batch_reader.cpp
         tests/unit/test_output_writers.cpp
+        tests/unit/test_fastq_fragment.cpp
+        tests/unit/test_shared_alignment_writer.cpp
+        tests/unit/test_fragment_partition_manager.cpp
+        tests/unit/test_execution_task_pool.cpp
         tests/unit/test_barcode_representation.cpp
         tests/unit/test_output_assembler.cpp
+        tests/unit/test_output_counter_reservation.cpp
         tests/unit/test_partition_router.cpp
         tests/unit/test_partition_manager.cpp
     tests/unit/test_bundle_codec.cpp
@@ -316,5 +331,38 @@ add_executable(
 
 target_link_libraries(
     unidex_bundle_codec_benchmark
+    PRIVATE unidex_core
+)
+
+
+# P10 development-only output replay benchmark.
+add_executable(unidex_p10_output_replay
+    benchmarks/p10_output_replay.cpp
+)
+
+target_link_libraries(
+    unidex_p10_output_replay
+    PRIVATE unidex_core
+)
+
+
+add_executable(unidex_p10_output_scaling
+    benchmarks/p10_output_scaling.cpp
+)
+
+target_link_libraries(
+    unidex_p10_output_scaling
+    PRIVATE unidex_core
+)
+
+
+# P11F03 development calibration driver
+add_executable(
+    unidex_p11_calibration_driver
+    benchmarks/P11_calibration_driver.cpp
+)
+
+target_link_libraries(
+    unidex_p11_calibration_driver
     PRIVATE unidex_core
 )

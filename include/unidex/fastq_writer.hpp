@@ -12,6 +12,9 @@ struct FastqWriterOptions {
 
     bool compressed = true;
 
+    // BGZF is gzip-compatible blocked compression.
+    bool bgzf = false;
+
     int compression_level = 2;
 
     // Missing qualities are rejected unless this

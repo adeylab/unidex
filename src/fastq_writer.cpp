@@ -1,6 +1,8 @@
 #include "unidex/fastq_writer.hpp"
+#include "unidex/fastq_format.hpp"
 
 #include <zlib.h>
+#include <htslib/bgzf.h>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -23,6 +25,8 @@ struct FastqWriter::Impl {
 
     gzFile gzip = nullptr;
 
+    BGZF* bgzf = nullptr;
+
     int fd = -1;
 
     std::string buffer;
@@ -33,6 +37,10 @@ struct FastqWriter::Impl {
 
     ~Impl()
     {
+        if (bgzf) {
+            bgzf_close(bgzf);
+        }
+
         if (gzip) {
             gzclose(gzip);
         }
@@ -54,7 +62,24 @@ struct FastqWriter::Impl {
                 std::size_t(1U << 30)
             );
 
-            if (gzip) {
+            if (bgzf) {
+
+                const auto n = bgzf_write(
+                    bgzf,
+                    data.data() + offset,
+                    length
+                );
+
+                if (n <= 0) {
+                    throw std::runtime_error(
+                        "FASTQ BGZF write failed: "
+                        + path.string()
+                    );
+                }
+
+                offset += static_cast<std::size_t>(n);
+
+            } else if (gzip) {
 
                 const int n = gzwrite(
                     gzip,
@@ -159,7 +184,27 @@ FastqWriter::FastqWriter(
         );
     }
 
-    if (options.compressed) {
+    if (options.compressed && options.bgzf) {
+
+        const auto mode =
+            "w" + std::to_string(
+                options.compression_level
+            );
+
+        impl_->bgzf = bgzf_dopen(
+            impl_->fd,
+            mode.c_str()
+        );
+
+        if (!impl_->bgzf) {
+            throw std::runtime_error(
+                "Cannot initialize FASTQ BGZF compression"
+            );
+        }
+
+        impl_->fd = -1;
+
+    } else if (options.compressed) {
 
         const auto mode =
             "wb" + std::to_string(
@@ -208,48 +253,13 @@ void FastqWriter::write(
         );
     }
 
-    validate_output_record(record);
-
-    if (
-        !record.qualities
-        && !impl_->options.missing_quality_fill
-    ) {
-
-        throw std::runtime_error(
-            "FASTQ output requires base qualities"
-        );
-    }
+    append_fastq_record(
+        impl_->buffer,
+        record,
+        impl_->options.missing_quality_fill
+    );
 
     auto& buffer = impl_->buffer;
-
-    buffer += '@';
-
-    buffer += record.name;
-
-    buffer += '\n';
-
-    buffer += record.sequence;
-
-    buffer += "\n+\n";
-
-    if (record.qualities) {
-
-        for (const auto q : *record.qualities) {
-
-            buffer += static_cast<char>(q + 33);
-        }
-
-    } else {
-
-        buffer.append(
-            record.sequence.size(),
-            static_cast<char>(
-                *impl_->options.missing_quality_fill + 33
-            )
-        );
-    }
-
-    buffer += '\n';
 
     if (buffer.size() >= 1024 * 1024) {
 
@@ -270,7 +280,13 @@ void FastqWriter::close()
 
     int status = 0;
 
-    if (impl_->gzip) {
+    if (impl_->bgzf) {
+
+        status = bgzf_close(impl_->bgzf);
+
+        impl_->bgzf = nullptr;
+
+    } else if (impl_->gzip) {
 
         status = gzclose(impl_->gzip);
 

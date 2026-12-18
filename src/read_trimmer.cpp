@@ -254,6 +254,17 @@ std::optional<ResidualChoice> choose_residual(
                 maximum
             );
 
+        // One DP traversal computes every eligible end length instead of
+        // allocating and running a separate scalar DP for each candidate.
+        // Reverse both strings for 3-prime trimming; distance is invariant.
+        std::optional<BitEditPattern> pattern;
+        std::optional<BitEditState> state;
+        if (edit && reference.size() <= 64 && minimum <= available) {
+            pattern.emplace(reference, !five_prime);
+            state.emplace(*pattern);
+            for (std::size_t i = 0; i + 1 < minimum; ++i)
+                state->advance(five_prime ? sequence[i] : sequence[sequence.size()-1-i]);
+        }
         for (
             std::size_t length = minimum;
             length <= available;
@@ -267,13 +278,13 @@ std::optional<ResidualChoice> choose_residual(
                     sequence.size() - length
                 );
 
-            const auto distance =
-                barcode_distance(
-                    observation,
-                    reference,
-                    options.metric,
-                    radius
-                );
+            std::optional<std::size_t> distance;
+            if (state) {
+                const auto d = state->advance(five_prime ? sequence[length-1] : sequence[sequence.size()-length]);
+                if (d <= radius) distance = d;
+            } else {
+                distance = barcode_distance(observation, reference, options.metric, radius);
+            }
 
             if (!distance) {
                 continue;
@@ -928,9 +939,10 @@ ReadTrimmer::options() const noexcept
 }
 
 
-SequencingRecord extract_trimmed_record(
+void extract_trimmed_record_into(
     const SequencingRecord& record,
-    const ReadTrimResult& result
+    const ReadTrimResult& result,
+    SequencingRecord& output
 )
 {
     UNIDEX_PROFILE_SCOPE(RecordExtraction);
@@ -947,8 +959,6 @@ SequencingRecord extract_trimmed_record(
         record.sequence.size()
     );
 
-    SequencingRecord output;
-
     output.ordinal = record.ordinal;
 
     output.name = record.name;
@@ -956,11 +966,12 @@ SequencingRecord extract_trimmed_record(
     output.header_comment = record.header_comment;
 
     output.read_group = record.read_group;
+    output.inherited_tags = record.inherited_tags;
 
     output.alignment_flags = record.alignment_flags;
 
-    output.sequence =
-        record.sequence.substr(
+    output.sequence.assign(
+        record.sequence,
             result.retained.begin,
             result.retained.length()
         );
@@ -985,12 +996,20 @@ SequencingRecord extract_trimmed_record(
             record.qualities->begin()
             + result.retained.end;
 
-        output.qualities.emplace(
-            first,
-            last
-        );
+        if (!output.qualities) output.qualities.emplace();
+        output.qualities->assign(first, last);
+    } else {
+        output.qualities.reset();
     }
+}
 
+SequencingRecord extract_trimmed_record(
+    const SequencingRecord& record,
+    const ReadTrimResult& result
+)
+{
+    SequencingRecord output;
+    extract_trimmed_record_into(record, result, output);
     return output;
 }
 

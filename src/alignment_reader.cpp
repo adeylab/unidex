@@ -3,6 +3,7 @@
 #include <htslib/hts.h>
 #include <htslib/sam.h>
 
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <sstream>
@@ -45,12 +46,68 @@ struct RecordDeleter {
     }
 };
 
+// Iterate the bounded BAM auxiliary byte region. Preserve the native type
+// and payload (including arrays and numeric values) rather than converting
+// to a string. HTSlib supplies the same BAM representation for CRAM reads.
+InheritedAlignmentTagsPtr capture_aux(const bam1_t* record,
+                                      const AlignmentTagRetention& selection)
+{
+    const auto* pos = bam_get_aux(record);
+    const auto* end = record->data + record->l_data;
+    InheritedAlignmentTags result;
+    auto malformed = [] { throw std::runtime_error("Malformed alignment auxiliary field"); };
+    auto width = [](unsigned char type) -> std::size_t {
+        switch (type) {
+            case 'A': case 'c': case 'C': return 1;
+            case 's': case 'S': return 2;
+            case 'i': case 'I': case 'f': return 4;
+            case 'd': return 8;
+            default: return 0;
+        }
+    };
+    while (pos < end) {
+        if (end - pos < 3) malformed();
+        const std::string name(reinterpret_cast<const char*>(pos), 2);
+        const auto* typed = pos + 2;
+        const auto type = *typed;
+        pos = typed + 1;
+        std::size_t bytes = width(type);
+        if (type == 'Z' || type == 'H') {
+            const auto* nul = static_cast<const std::uint8_t*>(
+                std::memchr(pos, 0, static_cast<std::size_t>(end-pos)));
+            if (!nul) malformed();
+            bytes = static_cast<std::size_t>(nul-pos) + 1;
+        } else if (type == 'B') {
+            if (end-pos < 5) malformed();
+            const auto element = width(pos[0]);
+            if (!element || pos[0] == 'A' || pos[0] == 'd') malformed();
+            const std::uint32_t count = std::uint32_t(pos[1])
+                | (std::uint32_t(pos[2]) << 8)
+                | (std::uint32_t(pos[3]) << 16)
+                | (std::uint32_t(pos[4]) << 24);
+            if (count > static_cast<std::size_t>(end-pos-5)/element) malformed();
+            bytes = 5 + static_cast<std::size_t>(count)*element;
+        } else if (!bytes) malformed();
+        if (bytes > static_cast<std::size_t>(end-pos)) malformed();
+        pos += bytes;
+        if (name != "RG" && selection.includes(name)) {
+            if (!valid_inherited_tag_name(name)) malformed();
+            result.push_back({name, std::string(
+                reinterpret_cast<const char*>(typed), static_cast<std::size_t>(pos-typed))});
+        }
+    }
+    if (result.empty()) return {};
+    return std::make_shared<const InheritedAlignmentTags>(std::move(result));
+}
+
 }  // anonymous namespace
 
 
 struct AlignmentReader::Impl {
 
     std::filesystem::path path;
+
+    std::shared_ptr<hts_tpool> codec_pool;
 
     std::unique_ptr<
         htsFile,
@@ -68,6 +125,8 @@ struct AlignmentReader::Impl {
     > record;
 
     std::uint64_t count = 0;
+    AlignmentTagRetention retain_input_tags;
+    bool capture_inherited_tags = false;
 };
 
 
@@ -78,6 +137,8 @@ AlignmentReader::AlignmentReader(
     : impl_(std::make_unique<Impl>())
 {
     impl_->path = input;
+    impl_->retain_input_tags = options.retain_input_tags;
+    impl_->capture_inherited_tags = options.retain_input_tags.non_rg_enabled();
 
     if (options.threads < 1) {
 
@@ -85,6 +146,25 @@ AlignmentReader::AlignmentReader(
             "Alignment reader requires at least one thread"
         );
     }
+
+    if (options.codec_pool && options.threads != 1) {
+
+        throw std::invalid_argument(
+            "Shared alignment codec pool cannot be combined "
+            "with independent reader threads"
+        );
+    }
+
+    if (
+        options.codec_pool
+        && options.codec_queue_size < 1
+    ) {
+        throw std::invalid_argument(
+            "Invalid alignment codec queue size"
+        );
+    }
+
+    impl_->codec_pool = options.codec_pool;
 
     impl_->file.reset(
         sam_open(input.c_str(), "r")
@@ -114,7 +194,25 @@ AlignmentReader::AlignmentReader(
         }
     }
 
-    if (options.threads > 1) {
+    if (impl_->codec_pool) {
+
+        htsThreadPool pool{
+            impl_->codec_pool.get(),
+            options.codec_queue_size
+        };
+
+        if (
+            hts_set_thread_pool(
+                impl_->file.get(),
+                &pool
+            ) != 0
+        ) {
+            throw std::runtime_error(
+                "Cannot attach shared alignment codec pool"
+            );
+        }
+
+    } else if (options.threads > 1) {
 
         if (
             hts_set_threads(
@@ -300,11 +398,15 @@ bool AlignmentReader::next(
     const auto* qualities =
         bam_get_qual(record);
 
-    output.qualities.reset();
+    if (length == 0) {
 
-    if (length > 0) {
+        output.qualities.reset();
+
+    } else {
 
         if (qualities[0] == 0xff) {
+
+            output.qualities.reset();
 
             for (
                 std::size_t i = 1;
@@ -338,7 +440,11 @@ bool AlignmentReader::next(
                 }
             }
 
-            output.qualities.emplace(
+            if (!output.qualities) {
+                output.qualities.emplace();
+            }
+
+            output.qualities->assign(
                 qualities,
                 qualities + length
             );
@@ -347,6 +453,10 @@ bool AlignmentReader::next(
 
     // Reset metadata between records to prevent
     // a missing tag from inheriting an earlier value.
+
+    output.inherited_tags.reset();
+    if (impl_->capture_inherited_tags)
+        output.inherited_tags = capture_aux(record, impl_->retain_input_tags);
 
     output.read_group.reset();
 

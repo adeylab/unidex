@@ -64,15 +64,27 @@ book=root/'sciMETv3_Illumina.xlsx'
 w=load_workbook(book); s=w['Mode Designer']; options=w['Component Options']
 s['B5']='modified_assay'
 # R2: index3, new adapter, new fixed discard, genomic insert.
-assert s['D49'].value=='index3' and s['D50'].value=='mosaic_end' and s['D51'].value=='insert_R2'
+assert s['D49'].value=='index3' and s['D50'].value=='insert_R2'
+assert s['D51'].value is None
+assert s['G70'].value == 20
+
 s['F49']='tn5_scale_plate2'
-s['D50']='new_adapter'; s['F50']='ACGTGTCAGTACGATCGTA'
+
+# Move the existing insert to make room for a new adapter and spacer.
 for col in 'CDEFGHIJK':
-    s[f'{col}52']=s[f'{col}51'].value
-    s[f'{col}51']=None
+    s[f'{col}52']=s[f'{col}50'].value
+    s[f'{col}50']=None
+
+s['C50']='Adapter'; s['D50']='new_adapter'
+s['F50']='ACGTGTCAGTACGATCGTA'
+s['G50']='Exact'; s['H50']=0; s['K50']='Required'
+
 s['C51']='Discard'; s['D51']='spacer'; s['E51']=3
+
+# The new adapter and spacer replace the original fixed trim.
+s['G70']=0
+
 for row in range(5,45):
-    if options.cell(row,1).value=='mosaic_end': options.cell(row,1,'new_adapter')
     if options.cell(row,1).value=='index3': options.cell(row,3,'tn5_scale_plate2')
 modified_book=root/'modified.xlsx'; w.save(modified_book); w.close()
 personal=root/'personal_modes'; personal.mkdir()

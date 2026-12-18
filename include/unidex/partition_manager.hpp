@@ -1,6 +1,8 @@
 #pragma once
 
 #include "unidex/partition_writer.hpp"
+#include "unidex/fastq_fragment_bundle.hpp"
+#include "unidex/p08_fragment_io.hpp"
 #include "unidex/molecular_spool.hpp"
 
 #include <filesystem>
@@ -37,6 +39,10 @@ struct PartitionManagerOptions {
 
     std::size_t partition_buffer_bytes =
         256ULL * 1024ULL;
+
+    // Coordinator-provided budget for independent direct CRAM closes.
+    // Other output formats and standalone callers retain serial closing.
+    std::size_t cram_finalize_workers = 1;
 };
 
 class PartitionManager {
@@ -65,6 +71,16 @@ public:
         const OutputBundle& bundle
     );
 
+    // Append a complete single-end or paired-end FASTQ
+    // fragment. The caller serializes manager access.
+    //
+    // Fragment order determines output order.
+
+    void write_fastq_fragment(
+        const PartitionDestination& destination,
+        const EncodedFastqBundle& fragment
+    );
+
     // Permanently close an existing output partition.
     // Its files and statistics remain available for validation.
     void retire(const PartitionIdentity& identity);
@@ -75,7 +91,11 @@ public:
 
     void finalize();
 
-    void validate_outputs();
+    void begin_parallel_fragment_output(std::size_t writers);
+    P08FastqRange reserve_fastq_fragment(
+        const PartitionDestination& destination,
+        const EncodedFastqBundle& fragment);
+    void validate_outputs(std::size_t workers = 1);
 
     void publish();
 
@@ -110,6 +130,13 @@ private:
         std::uint64_t bundles = 0;
 
         std::uint64_t records = 0;
+
+        // Fragment output does not require a persistent
+        // compression stream or physical writer.
+
+        bool fragment_output = false;
+        std::array<std::uint64_t,2> parallel_offsets{};
+        std::vector<P08FastqRange> parallel_ranges;
 
         bool writer_closed = false;
 
@@ -148,6 +175,7 @@ private:
     PublicationBackend publication_backend_ =
         PublicationBackend::NativeNoReplace;
 
+    std::size_t parallel_fragment_writers_ = 0;
     bool validated_ = false;
 
     bool published_ = false;

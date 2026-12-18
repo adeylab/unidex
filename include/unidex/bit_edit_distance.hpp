@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -23,7 +24,7 @@ class BitEditPattern {
 public:
 
     explicit BitEditPattern(
-        std::string_view reference
+        std::string_view reference, bool reverse = false
     )
         : length_(reference.size())
     {
@@ -41,7 +42,7 @@ public:
         ) {
 
             const auto index =
-                base_index(reference[i]);
+                base_index(reference[reverse ? length_ - 1 - i : i]);
 
             if (index == 4) {
 
@@ -129,7 +130,27 @@ public:
     }
 
 
-    std::size_t advance(char base) noexcept
+    // Distance to any prefix of the same reference after the current
+    // global-alignment column. Vertical differences are encoded in VP/VN.
+    std::size_t prefix_distance(std::size_t prefix_length) const noexcept
+    {
+        const auto low = prefix_length == 64 ? ~std::uint64_t{0}
+            : (std::uint64_t{1} << prefix_length) - 1;
+        const auto full = pattern_.length() == 64 ? ~std::uint64_t{0}
+            : (std::uint64_t{1} << pattern_.length()) - 1;
+        const auto high = full & ~low;
+        return static_cast<std::size_t>(score_ - std::popcount(positive_ & high)
+            + std::popcount(negative_ & high));
+    }
+
+    std::size_t advance(char base) noexcept { return step<true>(base); }
+    // Free leading observed bases: distance to the best suffix of text
+    // seen so far. Reverse both sequences to find valid alignment starts.
+    std::size_t advance_semiglobal(char base) noexcept { return step<false>(base); }
+
+private:
+    template<bool Global>
+    std::size_t step(char base) noexcept
     {
         const std::uint64_t eq =
             pattern_.mask(base);
@@ -159,7 +180,7 @@ public:
         // The low bit implements global alignment
         // rather than free leading observation bases.
 
-        ph = (ph << 1) | std::uint64_t{1};
+        ph = (ph << 1) | std::uint64_t{Global};
 
         mh <<= 1;
 

@@ -33,6 +33,15 @@ struct MergedMode {
 };
 
 
+// PCR-assigned Ultima input is the default. Explicit opt-out retains the
+// Ultima molecular mode but bypasses vendor PCR discovery and validation.
+inline bool ultima_pcr_enabled(const nlohmann::json& input)
+{
+    return input.value("platform", std::string()) == "ultima"
+        && input.value("ultima", nlohmann::json::object())
+            .value("use_pcr_barcodes", true);
+}
+
 // Configuration for an entire sequencing run.
 
 struct MergedRun {

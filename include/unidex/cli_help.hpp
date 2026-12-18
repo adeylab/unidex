@@ -33,6 +33,12 @@ SEQUENCING DATA INSPECTION
   --inspect-alignment FILE  Inspect BAM or CRAM records
   --inspect-fastq STREAM=FILE [...]  Inspect FASTQ read streams
 
+EXECUTION MONITORING
+  Monitor a running or completed UniDex execution.
+  --progress DIR            Display execution progress
+  --watch                   Continuously monitor progress
+  --interval N              Monitoring refresh interval in seconds
+
 GENERAL INFORMATION
   --version                 Display installed version
   --build-info              Display build information
@@ -116,7 +122,10 @@ USAGE
   unidex --run-config FILE [FILE ...] ACTION [OPTIONS]
 
 ACTIONS (choose one, except architecture may be combined with resolution)
-  --execute             Demultiplex and produce configured reports
+  --execute             Demultiplex (automatic calibration when eligible)
+  --skip-calibration    Use deterministic allocation without sampling
+  --calibration-only   Report recommended allocation; no sequencing output
+  --allocation R,C,A,W  Manual reader teams, BGZF codecs, application workers, writers
   --show-config         Display merged configuration
   --resolve-config      Materialize defaults and resolve barcode whitelists
   --validate            Resolve and check semantic validity
@@ -165,6 +174,25 @@ OPTIONS
 {"--index-info", "INDEX INFO\nInspect a registered barcode set or custom index file.\n\nUSAGE\n  unidex --index-info INDEX [OPTIONS]\n\nOPTIONS\n  --index-ids ID [...]  Restrict inspection to specific barcode IDs\n  --json                Machine-readable result\n" + indexes + "\nEXAMPLE\n  unidex --index-info tn5_scale_plate1 --index-ids A01 A02\n"},
 {"--inspect-alignment", "INSPECT ALIGNMENT\nInspect BAM or CRAM records without demultiplexing.\n\nUSAGE\n  unidex --inspect-alignment FILE [OPTIONS]\n\nOPTIONS\n  --inspect-records N    Maximum records (default 10000)\n  --inspect-threads N    Reader threads (default 1)\n  --inspect-reference FILE  Optional reference for CRAM decoding\n"},
 {"--inspect-fastq", "INSPECT FASTQ\nInspect synchronized FASTQ streams without demultiplexing.\n\nUSAGE\n  unidex --inspect-fastq STREAM=FILE [...] [OPTIONS]\n\nOPTIONS\n  --fastq-records N     Maximum bundles (default 10000)\n\nEXAMPLE\n  unidex --inspect-fastq R1=reads_R1.fastq.gz I1=reads_I1.fastq.gz\n"},
+{"--progress", R"HELP(EXECUTION PROGRESS
+Monitor a running or completed UniDex execution.
+
+USAGE
+  unidex --progress OUTPUT_DIRECTORY [OPTIONS]
+
+OPTIONS
+  --watch               Continuously refresh until completion or failure
+  --interval N          Refresh interval in seconds (default 60)
+
+Progress reporting is enabled by default during execution.
+Live snapshots are stored beside the intended output directory.
+Completed runs also contain _unidex_progress.json.
+
+EXAMPLES
+  unidex --progress ./results
+  unidex --progress ./results --watch
+  unidex --progress ./results --watch --interval 10
+)HELP"},
 {"--version", "VERSION\n  unidex --version\nDisplay the installed UniDex version.\n"},
 {"--build-info", "BUILD INFO\n  unidex --build-info\nDisplay compiler and dependency information as JSON.\n"}
 };

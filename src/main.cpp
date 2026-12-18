@@ -9,6 +9,8 @@
 #include "unidex/input_discovery.hpp"
 #include "unidex/input_preflight.hpp"
 #include "unidex/serial_execution.hpp"
+#include "unidex/automatic_calibration.hpp"
+#include "unidex/run_paths.hpp"
 #include "unidex/assay_compiler.hpp"
 #include "unidex/molecular_qualification.hpp"
 #include "unidex/output_compiler.hpp"
@@ -219,6 +221,8 @@ int main(int argc, char** argv)
     bool execute = false;
 
     std::uint64_t max_records_per_group = 0;
+    bool skip_calibration = false, calibration_only = false;
+    std::string manual_allocation;
 
     std::uint64_t preflight_records = 1000;
     std::size_t preflight_workers = 4;
@@ -392,6 +396,14 @@ int main(int argc, char** argv)
         "Execute demultiplexing and configured reporting"
     )->needs(run_config_option);
 
+    auto* skip_option = app.add_flag("--skip-calibration", skip_calibration,
+        "Use deterministic allocation without empirical calibration")->needs(execute_option);
+    auto* calibration_option = app.add_flag("--calibration-only", calibration_only,
+        "Evaluate allocations without producing sequencing outputs")->needs(execute_option);
+    auto* allocation_option = app.add_option("--allocation", manual_allocation,
+        "Reader teams,BGZF input codecs,application workers,writers")->needs(execute_option);
+    skip_option->excludes(calibration_option)->excludes(allocation_option);
+    calibration_option->excludes(allocation_option);
     execute_option->excludes(show_config_option);
     execute_option->excludes(resolve_config_option);
     execute_option->excludes(validate_config_option);
@@ -503,7 +515,14 @@ int main(int argc, char** argv)
     )->check(CLI::PositiveNumber)
      ->needs(inspect_fastq_option);
 
+    std::string progress_path;
+    bool progress_watch=false;
+    unsigned progress_refresh=60;
+    auto* progress_option=app.add_option("--progress",progress_path,"Read live execution progress");
+    auto* watch_option=app.add_flag("--watch",progress_watch,"Continuously monitor progress")->needs(progress_option);
+    app.add_option("--interval",progress_refresh,"Monitor refresh seconds")->check(CLI::PositiveNumber)->needs(watch_option);
     std::vector<CLI::Option*> actions = {
+        progress_option,
         inspect_fastq_option,
         inspect_option,
         list_option,
@@ -544,6 +563,11 @@ int main(int argc, char** argv)
     for (auto& value : normalized) normalized_argv.push_back(value.data());
     normalized_argv.push_back(nullptr);
     CLI11_PARSE(app, static_cast<int>(normalized.size()), normalized_argv.data());
+    if(!progress_path.empty()) return unidex::monitor_progress(progress_path,progress_watch,progress_refresh);
+    if (allocation_option->count() && manual_allocation.empty()) {
+        std::cerr << "ERROR: --allocation requires four integers\n";
+        return EXIT_FAILURE;
+    }
     if (export_mode == "/:") {
         generate_mode_designer = true;
         export_mode.clear();
@@ -1050,17 +1074,43 @@ int main(int argc, char** argv)
 
                 nlohmann::json report;
 
+                using P08JCliClock =
+                    std::chrono::steady_clock;
+
+                const auto p08j_cli_execute_start =
+                    P08JCliClock::now();
+
+                auto p08j_cli_elapsed =
+                    [](const auto& start) {
+                        return std::chrono::duration<double>(
+                            P08JCliClock::now() - start
+                        ).count();
+                    };
+
+                unidex::ProgressReporter progress;
+                if(!calibration_only && !merged.modes.empty()) {
+                    const auto& cfg=merged.modes.front().configuration;
+                    const auto paths=unidex::resolve_run_paths(cfg,merged.name,merged.installation_root);
+                    progress.initialize(std::filesystem::weakly_canonical(paths.output_directory),merged.name,cfg.value("progress",nlohmann::json::object()));
+                }
                 try {
 
                     report =
-                        unidex::execute_serial(
-                            merged,
-                            max_records_per_group
+                        unidex::execute_with_calibration(
+                            merged, max_records_per_group,
+                            skip_calibration, calibration_only, manual_allocation, progress.enabled()? &progress : nullptr
                         );
+                    if (calibration_only) {
+                        std::cout << report.dump(4) << '\n';
+                        return EXIT_SUCCESS;
+                    }
 
+                    progress.finish(true);
                 } catch (...) {
+                    try { throw; } catch(const std::exception& e) { progress.finish(false,e.what()); }
+                    catch(...) { progress.finish(false,"unknown execution error"); }
 
-                    if (!merged.modes.empty()) {
+                    if (!calibration_only && !merged.modes.empty()) {
 
                         unidex::notify_slack(
                             merged.installation_root,
@@ -1075,6 +1125,12 @@ int main(int argc, char** argv)
 
                     throw;
                 }
+
+                const double p08j_cli_execute_seconds =
+                    p08j_cli_elapsed(p08j_cli_execute_start);
+
+                const auto p08j_cli_reporting_start =
+                    P08JCliClock::now();
 
                 // Run post-publication reporting.
 
@@ -1137,8 +1193,47 @@ int main(int argc, char** argv)
                     };
                 }
 
+                const double p08j_cli_reporting_seconds =
+                    p08j_cli_elapsed(p08j_cli_reporting_start);
+
+                const auto p08j_cli_report_write_start =
+                    P08JCliClock::now();
+
                 std::cout
                     << report.dump(4)
+                    << '\n';
+
+                std::cout.flush();
+
+                const double p08j_cli_report_write_seconds =
+                    p08j_cli_elapsed(
+                        p08j_cli_report_write_start
+                    );
+
+                nlohmann::json p08j_cli_timing = {
+                    {
+                        "execute_serial_seconds",
+                        p08j_cli_execute_seconds
+                    },
+                    {
+                        "post_execution_reporting_seconds",
+                        p08j_cli_reporting_seconds
+                    },
+                    {
+                        "final_report_write_seconds",
+                        p08j_cli_report_write_seconds
+                    },
+                    {
+                        "cli_execute_block_seconds",
+                        p08j_cli_elapsed(
+                            p08j_cli_execute_start
+                        )
+                    }
+                };
+
+                std::cerr
+                    << "P08J_CLI_TIMING_JSON="
+                    << p08j_cli_timing.dump()
                     << '\n';
 
                 return EXIT_SUCCESS;

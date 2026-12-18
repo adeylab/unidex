@@ -180,6 +180,12 @@ private:
 //
 // Extract the retained sequence and matching qualities.
 
+void extract_trimmed_record_into(
+    const SequencingRecord& record,
+    const ReadTrimResult& result,
+    SequencingRecord& output
+);
+
 SequencingRecord extract_trimmed_record(
     const SequencingRecord& record,
     const ReadTrimResult& result

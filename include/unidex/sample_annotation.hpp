@@ -320,16 +320,9 @@ public:
         std::map<std::string, std::string>
             identities;
 
-        for (
-            const auto& [role, barcode]
-            : result.barcodes
-        ) {
-
-            identities.emplace(
-                role,
-                resolver_.identity(barcode)
-            );
-        }
+        result.visit_barcodes([&](const auto& role, const auto& barcode) {
+            identities.emplace(role, resolver_.identity(barcode));
+        });
 
         std::string sample;
 

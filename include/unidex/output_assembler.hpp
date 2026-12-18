@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/barcode_combination.hpp"
+#include "unidex/alignment_tag_retention.hpp"
 #include "unidex/sample_annotation.hpp"
 #include "unidex/output_counter.hpp"
 #include "unidex/output_template.hpp"
@@ -35,6 +36,23 @@ struct AssembledOutput {
     std::map<std::string, std::string> tier_samples;
 };
 
+// Output preparation is independent of global counters.
+//
+// Prepared records have not yet received their final names.
+// They must not be passed to a writer before finalization.
+
+struct PreparedOutput {
+
+    AssembledOutput assembled;
+
+    OutputCounterManager::Key counter_key;
+
+    std::string formatted_barcodes;
+
+    std::string original_name;
+};
+
+
 class OutputAssembler {
 
 public:
@@ -43,6 +61,35 @@ public:
         const std::string& run,
         const ResolvedMode& mode
     );
+
+    // Counter-independent molecular output preparation.
+    // Safe for concurrent calls on an immutable assembler.
+
+    PreparedOutput prepare(
+        const AssayResult& result
+    ) const;
+
+    // QC must observe the retained reads before this ownership transfer.
+    PreparedOutput prepare_moving_reads(AssayResult& result) const;
+
+    // Only valid for compiled stable-identity FASTQ plans. This object has
+    // no retained sequence and must never be passed to a record writer.
+    bool stable_barcode_metadata() const;
+    PreparedOutput prepare_metadata(const AssayResult& result) const;
+    std::string render_output_name(const PreparedOutput& prepared,
+        std::uint64_t counter, std::string_view original_name) const;
+    CounterScope counter_scope() const noexcept { return counter_scope_; }
+
+    // Assign final names and validate completed records.
+    // Does not modify global counter state.
+
+    AssembledOutput finalize(
+        PreparedOutput prepared,
+        std::uint64_t counter
+    ) const;
+
+    // Compatibility interface preserving existing
+    // counter validation and commitment semantics.
 
     AssembledOutput assemble(
         const AssayResult& result,
@@ -58,6 +105,8 @@ public:
     partition_roles() const noexcept;
 
 private:
+
+    PreparedOutput prepare_impl(const AssayResult& result, AssayResult* movable, bool metadata_only = false) const;
 
     enum class TagSource {
         Barcode,
@@ -119,6 +168,7 @@ private:
     std::optional<OutputTemplate> name_template_;
 
     std::vector<TagBinding> tags_;
+    AlignmentTagRetention retain_input_tags_;
 };
 
 } // namespace unidex

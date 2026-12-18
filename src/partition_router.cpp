@@ -68,6 +68,7 @@ PartitionRouter::PartitionRouter(
 
         if (
             compression != "gzip"
+            && compression != "bgzf"
             && compression != "none"
         ) {
             throw std::invalid_argument(
@@ -75,7 +76,7 @@ PartitionRouter::PartitionRouter(
             );
         }
 
-        gzip_ = compression == "gzip";
+        gzip_ = compression != "none";
 
     } else if (format == "bam") {
 

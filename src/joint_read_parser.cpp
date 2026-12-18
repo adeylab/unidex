@@ -1,5 +1,6 @@
 #include "unidex/profiling.hpp"
 #include "unidex/joint_read_parser.hpp"
+#include "unidex/p08_transition_cache.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -12,11 +13,53 @@ namespace unidex {
 
 namespace {
 
+// Internal molecular search representation.
+//
+// Component identity and type are implicit in the
+// architecture layer. Materialize the descriptive
+// public ParsedComponent only for the selected path.
+
+struct SearchComponent {
+
+    std::size_t begin = 0;
+
+    std::size_t end = 0;
+
+    std::size_t distance = 0;
+
+    std::optional<BarcodeMatch> barcode;
+
+    std::optional<AdapterMatch> adapter;
+
+    std::size_t length() const noexcept
+    {
+        return end - begin;
+    }
+};
+
+
+constexpr std::size_t no_path =
+    std::numeric_limits<std::size_t>::max();
+
+
+struct PathNode {
+
+    SearchComponent component;
+
+    std::size_t predecessor = no_path;
+};
+
+
+using PathArena = std::vector<PathNode>;
+
+
 struct ParseState {
 
     std::size_t distance = 0;
 
-    std::vector<ParsedComponent> components;
+    std::size_t path = no_path;
+
+    std::size_t depth = 0;
 
     bool barcode_ambiguous = false;
 
@@ -24,10 +67,275 @@ struct ParseState {
 };
 
 
-using StateMap = std::map<
-    std::size_t,
-    ParseState
->;
+// Parser states are keyed by observed read position.
+//
+// Keep endpoints sorted to preserve RC2 traversal and
+// deterministic representative-path selection.
+
+class StateMap {
+
+    using Entry = std::pair<std::size_t, ParseState>;
+
+    std::vector<Entry> entries_;
+
+public:
+
+    using iterator = std::vector<Entry>::iterator;
+    using const_iterator =
+        std::vector<Entry>::const_iterator;
+
+    StateMap()
+    {
+        entries_.reserve(16);
+    }
+
+    iterator lower_bound(std::size_t position)
+    {
+        return std::lower_bound(
+            entries_.begin(),
+            entries_.end(),
+            position,
+            [](const Entry& entry, std::size_t key) {
+                return entry.first < key;
+            }
+        );
+    }
+
+    iterator find(std::size_t position)
+    {
+        auto it = lower_bound(position);
+
+        if (
+            it != entries_.end()
+            && it->first == position
+        ) {
+            return it;
+        }
+
+        return entries_.end();
+    }
+
+    void emplace(
+        std::size_t position,
+        ParseState state
+    )
+    {
+        auto it = lower_bound(position);
+
+        if (
+            it != entries_.end()
+            && it->first == position
+        ) {
+            return;
+        }
+
+        entries_.emplace(
+            it,
+            position,
+            std::move(state)
+        );
+    }
+
+    iterator begin() noexcept
+    {
+        return entries_.begin();
+    }
+
+    iterator end() noexcept
+    {
+        return entries_.end();
+    }
+
+    const_iterator begin() const noexcept
+    {
+        return entries_.begin();
+    }
+
+    const_iterator end() const noexcept
+    {
+        return entries_.end();
+    }
+
+    bool empty() const noexcept
+    {
+        return entries_.empty();
+    }
+
+    std::size_t size() const noexcept
+    {
+        return entries_.size();
+    }
+
+    void clear() noexcept
+    {
+        entries_.clear();
+    }
+
+    void swap(StateMap& other) noexcept
+    {
+        entries_.swap(other.entries_);
+    }
+
+    std::size_t capacity() const noexcept
+    {
+        return entries_.capacity();
+    }
+
+    void release_storage() noexcept
+    {
+        std::vector<Entry>().swap(entries_);
+    }
+};
+
+
+// Reusable, worker-local storage for the full parser.
+//
+// Capacity limits below govern retained memory only.
+// They do not restrict the size of a valid search.
+
+struct ParserWorkspace {
+
+    StateMap states;
+
+    StateMap next;
+
+    PathArena arena;
+
+    std::vector<SearchComponent> candidates;
+    std::vector<AdapterMatch> adapter_candidates;
+
+    bool in_use = false;
+
+    void prepare()
+    {
+        states.clear();
+        next.clear();
+
+        arena.clear();
+        candidates.clear();
+
+        if (arena.capacity() < 64) {
+            arena.reserve(64);
+        }
+
+        if (candidates.capacity() < 32) {
+            candidates.reserve(32);
+        }
+    }
+
+    void finish() noexcept
+    {
+        states.clear();
+        next.clear();
+
+        arena.clear();
+        candidates.clear();
+
+        // Avoid permanently retaining unusually large
+        // allocations after pathological architectures.
+        //
+        // These are memory retention thresholds, not
+        // candidate, read-length, or complexity limits.
+
+        constexpr std::size_t state_capacity_limit =
+            4096;
+
+        constexpr std::size_t candidate_capacity_limit =
+            4096;
+
+        constexpr std::size_t arena_capacity_limit =
+            16384;
+
+        if (states.capacity() > state_capacity_limit) {
+            states.release_storage();
+        }
+
+        if (next.capacity() > state_capacity_limit) {
+            next.release_storage();
+        }
+
+        if (
+            candidates.capacity()
+            > candidate_capacity_limit
+        ) {
+            std::vector<SearchComponent>().swap(
+                candidates
+            );
+        }
+
+        adapter_candidates.clear();
+        if (adapter_candidates.capacity() > candidate_capacity_limit)
+            std::vector<AdapterMatch>().swap(adapter_candidates);
+
+        if (arena.capacity() > arena_capacity_limit) {
+            PathArena().swap(arena);
+        }
+
+        in_use = false;
+    }
+};
+
+
+thread_local ParserWorkspace thread_parser_workspace;
+
+
+// Acquire thread-local storage when available.
+// Nested invocations use an isolated temporary workspace.
+//
+// RAII ensures that early returns and exceptions do not
+// leave stale parser state or an acquired workspace.
+
+class WorkspaceLease {
+
+    std::optional<ParserWorkspace> fallback_;
+
+    ParserWorkspace* workspace_ = nullptr;
+
+public:
+
+    WorkspaceLease()
+    {
+        if (thread_parser_workspace.in_use) {
+
+            fallback_.emplace();
+
+            workspace_ = &*fallback_;
+
+        } else {
+
+            workspace_ = &thread_parser_workspace;
+        }
+
+        workspace_->in_use = true;
+
+        try {
+
+            workspace_->prepare();
+
+        } catch (...) {
+
+            workspace_->finish();
+
+            throw;
+        }
+    }
+
+    ~WorkspaceLease() noexcept
+    {
+        workspace_->finish();
+    }
+
+    WorkspaceLease(const WorkspaceLease&) = delete;
+
+    WorkspaceLease& operator=(
+        const WorkspaceLease&
+    ) = delete;
+
+    ParserWorkspace& get() noexcept
+    {
+        return *workspace_;
+    }
+};
 
 
 ComponentEquivalence effective_equivalence(
@@ -59,8 +367,8 @@ ComponentEquivalence effective_equivalence(
 
 
 bool different_barcode(
-    const ParsedComponent& a,
-    const ParsedComponent& b
+    const SearchComponent& a,
+    const SearchComponent& b
 )
 {
     if (
@@ -87,8 +395,8 @@ bool different_barcode(
 
 
 bool different_output(
-    const ParsedComponent& a,
-    const ParsedComponent& b,
+    const SearchComponent& a,
+    const SearchComponent& b,
     const ReadComponent& definition,
     std::string_view read
 )
@@ -126,17 +434,76 @@ bool different_output(
 // opportunities. Preserve any meaningful ambiguity
 // while retaining one representative path.
 
-void merge_equal_states(
+// Compare two existing representative paths.
+//
+// Traverse from the terminal component toward the root.
+// Component equivalence tests are independent and their
+// results are accumulated using boolean OR.
+
+void compare_paths(
     ParseState& retained,
-    const ParseState& incoming,
+    std::size_t retained_path,
+    std::size_t incoming_path,
+    std::size_t depth,
+    const PathArena& arena,
     const std::vector<ReadComponent>& definitions,
     std::string_view read
 )
 {
+    while (depth > 0) {
+
+        if (
+            retained_path == no_path
+            || incoming_path == no_path
+        ) {
+            throw std::logic_error(
+                "Incomplete parser predecessor path"
+            );
+        }
+
+        --depth;
+
+        const auto& a = arena[retained_path];
+        const auto& b = arena[incoming_path];
+
+        retained.barcode_ambiguous |=
+            different_barcode(
+                a.component,
+                b.component
+            );
+
+        retained.output_ambiguous |=
+            different_output(
+                a.component,
+                b.component,
+                definitions.at(depth),
+                read
+            );
+
+        retained_path = a.predecessor;
+        incoming_path = b.predecessor;
+    }
+
     if (
-        retained.components.size()
-        != incoming.components.size()
+        retained_path != no_path
+        || incoming_path != no_path
     ) {
+        throw std::logic_error(
+            "Parser predecessor depth mismatch"
+        );
+    }
+}
+
+
+void merge_equal_states(
+    ParseState& retained,
+    const ParseState& incoming,
+    const PathArena& arena,
+    const std::vector<ReadComponent>& definitions,
+    std::string_view read
+)
+{
+    if (retained.depth != incoming.depth) {
         throw std::logic_error(
             "Cannot merge different parser layers"
         );
@@ -148,39 +515,86 @@ void merge_equal_states(
     retained.output_ambiguous |=
         incoming.output_ambiguous;
 
-    for (
-        std::size_t i = 0;
-        i < retained.components.size();
-        ++i
-    ) {
-
-        const auto& a = retained.components[i];
-
-        const auto& b = incoming.components[i];
-
-        retained.barcode_ambiguous |=
-            different_barcode(a, b);
-
-        retained.output_ambiguous |=
-            different_output(
-                a, b, definitions.at(i), read
-            );
-    }
+    compare_paths(
+        retained,
+        retained.path,
+        incoming.path,
+        retained.depth,
+        arena,
+        definitions,
+        read
+    );
 }
 
 
-ParsedComponent make_component(
-    const ReadComponent& definition,
+void merge_equal_extension(
+    ParseState& retained,
+    const ParseState& prefix,
+    const SearchComponent& component,
+    const PathArena& arena,
+    const std::vector<ReadComponent>& definitions,
+    std::string_view read
+)
+{
+    if (
+        retained.depth != prefix.depth + 1
+        || retained.path == no_path
+    ) {
+        throw std::logic_error(
+            "Cannot merge different parser layers"
+        );
+    }
+
+    retained.barcode_ambiguous |=
+        prefix.barcode_ambiguous;
+
+    retained.output_ambiguous |=
+        prefix.output_ambiguous;
+
+    if (
+        component.barcode
+        && component.barcode->status
+            == BarcodeMatchStatus::Ambiguous
+    ) {
+        retained.barcode_ambiguous = true;
+    }
+
+    const auto& terminal =
+        arena[retained.path];
+
+    retained.barcode_ambiguous |=
+        different_barcode(
+            terminal.component,
+            component
+        );
+
+    retained.output_ambiguous |=
+        different_output(
+            terminal.component,
+            component,
+            definitions.at(prefix.depth),
+            read
+        );
+
+    compare_paths(
+        retained,
+        terminal.predecessor,
+        prefix.path,
+        prefix.depth,
+        arena,
+        definitions,
+        read
+    );
+}
+
+
+SearchComponent make_component(
     std::size_t begin,
     std::size_t end,
     std::size_t distance = 0
 )
 {
-    ParsedComponent result;
-
-    result.id = definition.id;
-
-    result.type = definition.type;
+    SearchComponent result;
 
     result.begin = begin;
 
@@ -192,10 +606,12 @@ ParsedComponent make_component(
 }
 
 
-std::vector<ParsedComponent> generate_candidates(
+void generate_candidates(
     const ReadComponent& component,
     std::string_view read,
-    std::size_t begin
+    std::size_t begin,
+    std::vector<SearchComponent>& result,
+    std::vector<AdapterMatch>& adapter_candidates
 )
 {
     UNIDEX_PROFILE_SCOPE(CandidateGeneration);
@@ -209,75 +625,42 @@ std::vector<ParsedComponent> generate_candidates(
     const auto available =
         read.size() - begin;
 
-    std::vector<ParsedComponent> result;
+    result.clear();
 
     switch (component.type) {
 
         case ReadComponentType::Barcode:
-
-            for (
-                const auto length
-                : component.observed_lengths
-            ) {
-
-                if (length > available) {
-                    continue;
-                }
-
-                const auto match =
-                    component.barcode_matcher->match(
-                        read.substr(begin, length)
-                    );
-
-                if (
-                    !match.assigned()
-                    && match.status
-                        != BarcodeMatchStatus::Ambiguous
-                ) {
-                    continue;
-                }
-
-                auto parsed = make_component(
-                    component,
-                    begin,
-                    begin + length,
-                    *match.distance
-                );
-
-                parsed.barcode = match;
-
-                result.push_back(
-                    std::move(parsed)
-                );
-            }
-
+            component.barcode_matcher->match_lengths(
+                read.substr(begin), component.observed_lengths,
+                [&](std::size_t length, const BarcodeMatch& match) {
+                    if (!match.assigned()
+                        && match.status != BarcodeMatchStatus::Ambiguous) {
+                        return;
+                    }
+                    auto parsed = make_component(
+                        begin, begin + length, *match.distance);
+                    parsed.barcode = match;
+                    result.push_back(std::move(parsed));
+                });
             break;
 
 
-        case ReadComponentType::Adapter:
-
-            for (
-                const auto& match
-                : component.adapter_matcher->match_at(
-                    read, begin
-                )
-            ) {
-
-                auto parsed = make_component(
-                    component,
-                    match.begin,
-                    match.end,
-                    match.distance
-                );
-
-                parsed.adapter = match;
-
-                result.push_back(
-                    std::move(parsed)
-                );
+        case ReadComponentType::Adapter: {
+            const auto append=[&](AdapterMatch match, std::size_t offset) {
+                match.begin+=offset;
+                match.end+=offset;
+                auto parsed=make_component(match.begin,match.end,match.distance);
+                parsed.adapter=match;
+                result.push_back(std::move(parsed));
+            };
+            if (const auto* cached=p08memo::adapter(component.adapter_matcher,read.substr(begin))) {
+                for(const auto& match:*cached) append(match,begin);
+            } else {
+                component.adapter_matcher->match_at_into(read,begin,adapter_candidates);
+                for(const auto& match:adapter_candidates) append(match,0);
             }
-
             break;
+        }
 
 
         case ReadComponentType::Umi:
@@ -289,7 +672,6 @@ std::vector<ParsedComponent> generate_candidates(
 
                 result.push_back(
                     make_component(
-                        component,
                         begin,
                         begin + component.fixed_length
                     )
@@ -307,7 +689,6 @@ std::vector<ParsedComponent> generate_candidates(
 
                 result.push_back(
                     make_component(
-                        component,
                         begin,
                         read.size()
                     )
@@ -317,7 +698,6 @@ std::vector<ParsedComponent> generate_candidates(
             break;
     }
 
-    return result;
 }
 
 
@@ -511,7 +891,14 @@ ReadParseResult JointReadParser::parse_full(
 
     ReadParseResult result;
 
-    StateMap states;
+    WorkspaceLease workspace_lease;
+
+    auto& workspace = workspace_lease.get();
+
+    auto& states = workspace.states;
+    auto& next = workspace.next;
+    auto& arena = workspace.arena;
+    auto& candidates = workspace.candidates;
 
     states.emplace(start, ParseState{});
 
@@ -519,19 +906,20 @@ ReadParseResult JointReadParser::parse_full(
 
     for (const auto& definition : components_) {
 
-        StateMap next;
+        next.clear();
 
         for (
             const auto& [position, state]
             : states
         ) {
 
-            const auto candidates =
-                generate_candidates(
-                    definition,
-                    read,
-                    position
-                );
+            generate_candidates(
+                definition,
+                read,
+                position,
+                candidates,
+                workspace.adapter_candidates
+            );
 
             for (const auto& component : candidates) {
 
@@ -582,12 +970,51 @@ ReadParseResult JointReadParser::parse_full(
                     continue;
                 }
 
+                // Equal-score states need ambiguity
+                // comparison only, not a new path.
+
+                if (
+                    existing != next.end()
+                    && score == existing->second.distance
+                ) {
+
+                    const bool had_ambiguity =
+                        existing->second.barcode_ambiguous
+                        || existing->second.output_ambiguous;
+
+                    merge_equal_extension(
+                        existing->second,
+                        state,
+                        component,
+                        arena,
+                        components_,
+                        read
+                    );
+
+                    if (
+                        !had_ambiguity
+                        && !existing->second.barcode_ambiguous
+                        && !existing->second.output_ambiguous
+                    ) {
+                        ++result.equivalent_extensions;
+                    }
+
+                    continue;
+                }
+
                 ParseState candidate = state;
 
                 candidate.distance = score;
 
-                candidate.components.push_back(
-                    component
+                candidate.path = arena.size();
+
+                candidate.depth = state.depth + 1;
+
+                arena.push_back(
+                    PathNode{
+                        component,
+                        state.path
+                    }
                 );
 
                 if (
@@ -618,27 +1045,6 @@ ReadParseResult JointReadParser::parse_full(
 
                     ++result.dominated_extensions;
 
-                } else {
-
-                    const bool had_ambiguity =
-                        existing->second.barcode_ambiguous
-                        || existing->second.output_ambiguous;
-
-                    merge_equal_states(
-                        existing->second,
-                        candidate,
-                        components_,
-                        read
-                    );
-
-                    if (
-                        !had_ambiguity
-                        && !existing->second.barcode_ambiguous
-                        && !existing->second.output_ambiguous
-                    ) {
-
-                        ++result.equivalent_extensions;
-                    }
                 }
             }
         }
@@ -692,6 +1098,7 @@ ReadParseResult JointReadParser::parse_full(
             merge_equal_states(
                 *best,
                 state,
+                arena,
                 components_,
                 read
             );
@@ -731,8 +1138,59 @@ ReadParseResult JointReadParser::parse_full(
     result.status =
         ReadParseStatus::Assigned;
 
-    result.components =
-        std::move(best->components);
+    if (best->depth != components_.size()) {
+        throw std::logic_error(
+            "Selected parser architecture depth mismatch"
+        );
+    }
+
+    result.components.resize(best->depth);
+
+    auto node_index = best->path;
+
+    for (
+        std::size_t i = best->depth;
+        i > 0;
+        --i
+    ) {
+        if (node_index == no_path) {
+            throw std::logic_error(
+                "Incomplete selected parser architecture"
+            );
+        }
+
+        const auto& node = arena[node_index];
+
+        const auto& source = node.component;
+
+        const auto& definition =
+            components_.at(i - 1);
+
+        auto& component =
+            result.components[i - 1];
+
+        component.id = definition.id;
+
+        component.type = definition.type;
+
+        component.begin = source.begin;
+
+        component.end = source.end;
+
+        component.distance = source.distance;
+
+        component.barcode = source.barcode;
+
+        component.adapter = source.adapter;
+
+        node_index = node.predecessor;
+    }
+
+    if (node_index != no_path) {
+        throw std::logic_error(
+            "Selected parser architecture exceeds depth"
+        );
+    }
 
     return result;
 }

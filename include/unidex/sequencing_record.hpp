@@ -1,5 +1,7 @@
 #pragma once
 
+#include "unidex/inherited_alignment_tags.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -28,6 +30,7 @@ struct SequencingRecord {
     std::optional<std::string> read_group;
 
     std::uint16_t alignment_flags = 0;
+    InheritedAlignmentTagsPtr inherited_tags;
 };
 
 }  // namespace unidex

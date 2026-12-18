@@ -41,7 +41,10 @@
         "max_distance": 1
       },
       "compatible_indexes": [
-        "i5_Nex_plate1"
+        "i5_Nex_plate1",
+        "i5_TruPCR_plate1",
+        "i5_TruPCR_plate2",
+        "i5_TruPCR_8plex"
       ]
     },
     "index3": {
@@ -63,19 +66,7 @@
       ]
     }
   },
-  "adapters": {
-    "mosaic_end": {
-      "_comment": "Tn5 mosaic end recognition sequence in sequencing orientation.",
-      "sequences": [
-        "AGATGTGTATAAGAGACAG"
-      ],
-      "matching": {
-        "distance_metric": "edit",
-        "max_distance": 2,
-        "minimum_overlap": 19
-      }
-    }
-  },
+  "adapters": {},
   "read_structure": {
     "R1": [
       {
@@ -98,20 +89,12 @@
     ],
     "R2": [
       {
-        "_comment": "Identify the inline Tn5 barcode jointly with the downstream mosaic end.",
+        "_comment": "Identify the inline Tn5 barcode without matching the mosaic end.",
         "type": "barcode",
-        "id": "index3",
-        "joint_group": "Tn5_structure"
+        "id": "index3"
       },
       {
-        "_comment": "Recognize and remove the Tn5 mosaic end, accounting for sequence errors.",
-        "type": "adapter",
-        "id": "mosaic_end",
-        "required": true,
-        "joint_group": "Tn5_structure"
-      },
-      {
-        "_comment": "Retain the genomic insert following the recognized mosaic end.",
+        "_comment": "Extract the sequence following the recognized barcode; fixed trimming below removes the next 20 bases.",
         "type": "insert",
         "id": "insert_R2",
         "length": "remaining"
@@ -132,8 +115,8 @@
   },
   "trimming": {
     "R2": {
-      "_comment": "Remove the first genomic base following the mosaic end because it is typically low quality.",
-      "trim_5prime": 1
+      "_comment": "Unconditionally trim 20 bases immediately following the recognized Tn5 barcode.",
+      "trim_5prime": 20
     }
   },
   "read_names": {
@@ -162,5 +145,5 @@
       }
     }
   },
-  "_comment": "Derived from the s3 read architecture. Index sets, mosaic end identity, and sequencing orientation must be confirmed for sciMETv3 Illumina."
+  "_comment": "Derived from the s3 read architecture. Index sets and sequencing orientation must be confirmed for sciMETv3 Illumina."
 }

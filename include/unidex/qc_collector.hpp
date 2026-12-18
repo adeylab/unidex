@@ -2,6 +2,7 @@
 
 #include "unidex/executable_assay.hpp"
 #include "unidex/sequencing_bundle.hpp"
+#include "unidex/sequencing_batch.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +48,8 @@ struct SequenceQc {
         bool collect_qualities
     );
 
+    void merge(const SequenceQc& other);
+
     nlohmann::json summary() const;
 };
 
@@ -72,6 +75,8 @@ struct BarcodeQc {
         bool collect_distances
     );
 
+    void merge(const BarcodeQc& other);
+
     nlohmann::json summary() const;
 };
 
@@ -90,6 +95,8 @@ struct ComponentQc {
 
     QcCount partial_matches = 0;
 
+    void merge(const ComponentQc& other);
+
     nlohmann::json summary() const;
 };
 
@@ -103,6 +110,8 @@ struct TrimOperationQc {
     QcHistogram distances;
 
     QcHistogram removed_lengths;
+
+    void merge(const TrimOperationQc& other);
 
     nlohmann::json summary() const;
 };
@@ -121,6 +130,8 @@ struct TrimQc {
     std::map<std::string, TrimOperationQc>
         operations;
 
+    void merge(const TrimQc& other);
+
     nlohmann::json summary() const;
 };
 
@@ -135,6 +146,12 @@ public:
 
     void observe(
         const SequencingBundle& bundle
+    );
+
+    void merge(const RunInputQc& other);
+
+    void observe(
+        const SequencingBundleView& bundle
     );
 
     nlohmann::json summary() const;
@@ -169,6 +186,8 @@ public:
     void observe_emission(
         const AssayResult& result
     );
+
+    void merge(const ModeQc& other);
 
     nlohmann::json summary() const;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "unidex/barcode_matcher.hpp"
+#include "unidex/profiling.hpp"
 #include "unidex/precomputed_barcode_matcher.hpp"
 
 #include <memory>
@@ -72,6 +73,47 @@ public:
     BarcodeMatch match(
         std::string_view observation
     ) const;
+
+
+    // Enumerate the same permitted lengths, in the original order. For a
+    // precomputed matcher, pack the longest usable prefix once, then derive
+    // each shorter packed key by removing trailing bases. Direct matchers,
+    // empty/long lengths and non-ACGT observations retain ordinary semantics.
+    template<class Emit>
+    void match_lengths(std::string_view observation,
+                       const std::vector<std::size_t>& lengths,
+                       Emit&& emit) const
+    {
+        UNIDEX_PROFILE_SCOPE(BarcodeMatching); // one batch, not one scalar query
+        if (direct_) {
+            for (const auto n : lengths)
+                if (n <= observation.size())
+                    emit(n, direct_->match(observation.substr(0,n)));
+            return;
+        }
+        std::size_t maximum = 0;
+        if (lengths.size() > 1) {
+            for (const auto n : lengths)
+                if (n <= 32 && n <= observation.size() && n > maximum)
+                    maximum = n;
+        }
+        const auto packed = maximum
+            ? pack_sequence(observation.substr(0, maximum))
+            : std::optional<PackedSequence>{};
+        for (const auto n : lengths) {
+            if (n > observation.size()) continue;
+            if (packed && n > 0 && n <= maximum) {
+                // n>0 guarantees the shift is at most 62, even at 32 nt.
+                const PackedSequence key{
+                    packed->bits >> (2 * (maximum - n)),
+                    static_cast<std::uint8_t>(n)
+                };
+                emit(n, precomputed_->match_packed(key));
+            } else {
+                emit(n, precomputed_->match(observation.substr(0,n)));
+            }
+        }
+    }
 
     const std::string& sequence(
         std::uint32_t index

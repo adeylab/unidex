@@ -90,6 +90,8 @@ AdapterMatcher::AdapterMatcher(
 
     bit_patterns_.reserve(size());
 
+    reverse_bit_patterns_.reserve(size());
+
     for (std::size_t i = 0; i < size(); ++i) {
 
         const auto& reference = sequence(i);
@@ -104,9 +106,12 @@ AdapterMatcher::AdapterMatcher(
                 reference
             );
 
+            reverse_bit_patterns_.emplace_back(std::in_place, reference, true);
+
         } else {
 
             bit_patterns_.emplace_back(std::nullopt);
+            reverse_bit_patterns_.emplace_back(std::nullopt);
         }
     }
 }

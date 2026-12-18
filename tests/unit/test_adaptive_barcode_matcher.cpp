@@ -243,3 +243,48 @@ TEST_CASE(
         }
     }
 }
+
+
+TEST_CASE("Multi-length adaptive matching preserves every query result",
+          "[barcode][adaptive][p09r01][differential]")
+{
+    const std::vector<std::string> refs = {
+        "ACGTAC", "ACGTTC", "CGTGCTA", "TTCGAA"
+    };
+    for (auto strategy : {MatcherStrategy::Direct, MatcherStrategy::Sparse,
+                          MatcherStrategy::Dense}) {
+        for (auto metric : {BarcodeDistanceMetric::Exact,
+                            BarcodeDistanceMetric::Hamming,
+                            BarcodeDistanceMetric::Edit}) {
+            AdaptiveMatcherOptions options;
+            options.strategy = strategy;
+            options.matching.metric = metric;
+            options.matching.maximum_distance = metric == BarcodeDistanceMetric::Exact ? 0 : 1;
+            AdaptiveBarcodeMatcher matcher(refs, options);
+            const std::vector<std::size_t> lengths = {7, 0, 5, 6, 8, 6, 32, 33, 1};
+            std::vector<std::string> observations = {
+                "", "A", "ACGTAC", "ACGTCCGT", "ACGTNCAA", "acgtacaa",
+                "ACGTACN", "ACGTAC?", std::string(32,'A'), std::string(33,'C')
+            };
+            std::uint32_t rng = 120915;
+            for (int i=0; i<1000; ++i) {
+                std::string sequence;
+                for (int n=0; n<9; ++n) {
+                    rng = 1664525u*rng + 1013904223u;
+                    sequence += "ACGTN"[(rng >> 16)%5];
+                }
+                observations.push_back(std::move(sequence));
+            }
+            for (const auto& sequence : observations) {
+                std::vector<std::pair<std::size_t,BarcodeMatch>> expected, actual;
+                for (const auto n : lengths)
+                    if (n <= sequence.size())
+                        expected.emplace_back(n,matcher.match(std::string_view(sequence).substr(0,n)));
+                matcher.match_lengths(sequence,lengths,[&](std::size_t n,const BarcodeMatch& m){
+                    actual.emplace_back(n,m);
+                });
+                REQUIRE(actual == expected);
+            }
+        }
+    }
+}

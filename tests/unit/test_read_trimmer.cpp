@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "unidex/read_trimmer.hpp"
+#include "unidex/assay_compiler.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -899,4 +900,81 @@ TEST_CASE(
     REQUIRE_THROWS(
         ReadTrimmer{options}
     );
+}
+
+
+TEST_CASE("Compiled End Adapter trims complete and partial terminal prefixes",
+          "[f01][adapter][compiler]")
+{
+    using Json = nlohmann::json;
+    auto compiled = [&](std::size_t radius, const std::string& adapter) {
+        ResolvedMode mode;
+        mode.name = "f01_probe";
+        mode.configuration = Json::parse(R"json({
+            "input":{"required_streams":["R1"]},
+            "adapter_defaults":{"minimum_overlap":8,"ambiguous_boundary":"reject"},
+            "adapters":{"end":{"sequences":["AGATCGGAAGAGCGTCGTGT"],
+                "matching":{"distance_metric":"edit","max_distance":0}}},
+            "read_structure":{"R1":[{"type":"insert","id":"insert",
+                "end":{"method":"adapter_or_read_end","adapter":"end"}}]},
+            "output_reads":{"R1":{"components":["insert"]}}
+        })json");
+        auto& definition = mode.configuration["adapters"]["end"];
+        definition["sequences"] = Json::array({adapter});
+        definition["matching"]["max_distance"] = radius;
+        mode.configuration = materialize_defaults(mode.configuration);
+        return compile_assay(mode).output_reads.at(0).trimmer;
+    };
+    const std::string end = "AGATCGGAAGAGCGTCGTGT";
+    const std::string payload = "CCCCGTCCTGCC";
+    auto exact = compiled(0,end);
+    REQUIRE(exact->options().distal_adapter->options().allow_terminal_partial);
+    REQUIRE(exact->options().distal_adapter->options().minimum_overlap == 8);
+    auto check = [&](const ReadTrimmer& trimmer, const std::string& sequence,
+                     const std::string& retained) {
+        const auto record = make_record(sequence);
+        const auto result = trimmer.trim(record,{0,sequence.size()});
+        REQUIRE(result.passed());
+        const auto output = extract_trimmed_record(record,result);
+        REQUIRE(output.sequence == retained);
+        REQUIRE(output.qualities.has_value());
+        REQUIRE(*output.qualities == std::vector<std::uint8_t>(
+            record.qualities->begin(),record.qualities->begin()+retained.size()));
+    };
+    check(*exact,payload+end,payload);
+    check(*exact,payload+end.substr(0,12),payload);
+    check(*exact,payload+end.substr(0,8),payload);
+    check(*exact,payload+end.substr(0,7),payload+end.substr(0,7));
+    check(*exact,payload+end.substr(0,12)+"CCCCCCCCCCCC",
+          payload+end.substr(0,12)+"CCCCCCCCCCCC");
+    check(*exact,payload,payload);
+    auto edit_matcher = compiled(1,end);
+    const auto& matcher = *edit_matcher->options().distal_adapter;
+    // Minimum overlap refers to the reference, not observed span. A one-base
+    // deletion may still permit a seven-base observation against an 8-base prefix.
+    auto substitution = end.substr(0,12); substitution[4] = 'A';
+    auto insertion = end.substr(0,12); insertion.insert(5,1,'T');
+    auto deletion = end.substr(0,12); deletion.erase(5,1);
+    for (const auto& observation : {substitution,insertion,deletion}) {
+        const auto sequence = payload + observation;
+        const auto matches = matcher.match_at(sequence,payload.size());
+        REQUIRE(matches == matcher.match_at_scalar(sequence,payload.size()));
+        REQUIRE(std::any_of(matches.begin(),matches.end(),[&](const AdapterMatch& m){
+            return m.partial && m.distance == 1 && m.reference_overlap == 12
+                && m.end == sequence.size();
+        }));
+        check(*edit_matcher,sequence,payload);
+    }
+    REQUIRE(matcher.match_at(payload+end.substr(0,6),payload.size()).empty());
+    auto ambiguous = compiled(0,"AAAAAAAAAAAA");
+    const auto ambiguous_record = make_record(payload+"AAAAAAAAAAAAA");
+    REQUIRE(ambiguous->trim(ambiguous_record,{0,ambiguous_record.sequence.size()}).status
+            == TrimStatus::AmbiguousAdapterBoundary);
+    // Internal structural adapter matching is not implicitly switched on.
+    AdapterMatcherOptions internal_options;
+    internal_options.metric=BarcodeDistanceMetric::Exact;
+    internal_options.maximum_distance=0;
+    internal_options.minimum_overlap=8;
+    AdapterMatcher internal(std::vector<std::string>{end},internal_options);
+    REQUIRE(internal.match_at(end.substr(0,12),0).empty());
 }

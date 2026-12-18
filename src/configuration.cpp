@@ -1,4 +1,5 @@
 #include "unidex/configuration.hpp"
+#include "unidex/alignment_tag_retention.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -203,6 +204,71 @@ Json merge_internal(
 
 
 // ============================================================
+// Remove vendor PCR-derived identities before discovery, resolution and
+// preflight consume the merged mode. Reject PCR-dependent routing/annotation
+// rather than silently changing the meaning of a user-defined partition.
+void apply_ultima_pcr_policy(Json& cfg)
+{
+    const auto input = cfg.value("input", Json::object());
+    if (input.value("platform", std::string()) != "ultima"
+        || ultima_pcr_enabled(input)) return;
+    const auto ultima = input.value("ultima", Json::object());
+    if (ultima.contains("pcr_selection") && !ultima.at("pcr_selection").is_null())
+        throw std::invalid_argument("PCR selection conflicts with use_pcr_barcodes=false");
+
+    std::set<std::string> removed;
+    if (cfg.contains("barcodes")) {
+        auto& barcodes = cfg.at("barcodes");
+        for (auto it = barcodes.begin(); it != barcodes.end();) {
+            const auto source = it.value().value("source", Json::object());
+            if (source.value("type", std::string()) == "alignment_tag"
+                && source.value("tag", std::string()) == "RG") {
+                removed.insert(it.key());
+                it = barcodes.erase(it);
+            } else ++it;
+        }
+    }
+    auto references_removed = [&](const Json& list) {
+        for (const auto& v : list)
+            if (v.is_string() && (removed.contains(v.get<std::string>())
+                || (v.get<std::string>().starts_with("sample.")
+                    && removed.contains(v.get<std::string>().substr(7))))) return true;
+        return false;
+    };
+    auto filter = [&](const char* section, const char* key) {
+        if (!cfg.contains(section) || !cfg.at(section).contains(key)) return;
+        auto& list = cfg[section][key];
+        if (!list.is_array()) throw std::invalid_argument("Expected barcode role array");
+        Json kept = Json::array();
+        for (const auto& role : list)
+            if (!removed.contains(role.get<std::string>())) kept.push_back(role);
+        list = std::move(kept);
+    };
+    filter("assignment", "required_barcodes");
+    filter("read_names", "barcode_order");
+
+    if (cfg.contains("output")) {
+        auto& output = cfg.at("output");
+        if (references_removed(output.value("partition_by", Json::array())))
+            throw std::invalid_argument("PCR-dependent partition_by requires PCR barcodes");
+        if (output.contains("alignment_tags")) {
+            auto& tags = output.at("alignment_tags");
+            for (auto it = tags.begin(); it != tags.end();) {
+                const auto source = it.value().value("source", std::string());
+                if ((source == "barcode" && removed.contains(it.value().value("id", std::string())))
+                    || (source == "barcode_combination" && references_removed(it.value().value("barcodes", Json::array()))))
+                    it = tags.erase(it);
+                else ++it;
+            }
+        }
+    }
+    const auto annotations = cfg.value("annotations", Json::object());
+    const auto tiers = annotations.value("tiers", Json::object());
+    for (const auto& role : removed)
+        if (tiers.contains(role))
+            throw std::invalid_argument("PCR-dependent tier annotation requires PCR barcodes: " + role);
+}
+
 // Mode selection
 // ============================================================
 
@@ -803,6 +869,17 @@ MergedRun ConfigurationResolver::merge_run(
             merged,
             cli_overrides
         );
+
+        apply_ultima_pcr_policy(merged);
+        const auto output = merged.value("output", Json::object());
+        if (parse_alignment_tag_retention(output).enabled()) {
+            const auto input_format = merged.value("input", Json::object())
+                .value("format", std::string());
+            const auto output_format = output.value("format", std::string());
+            if ((input_format != "bam" && input_format != "cram")
+                || (output_format != "bam" && output_format != "cram"))
+                throw std::invalid_argument("retain_input_tags requires BAM/CRAM input and output");
+        }
 
         merged["run"] = result.name;
 

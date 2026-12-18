@@ -91,6 +91,10 @@ explicit AdapterMatcher(
         std::size_t begin
     ) const;
 
+    // Caller-owned scratch; same ordered results as match_at.
+    void match_at_into(std::string_view read, std::size_t begin,
+                       std::vector<AdapterMatch>& matches) const;
+
     // Enumerate candidates over a half-open range
     // of permitted adapter starting positions.
 
@@ -107,7 +111,11 @@ explicit AdapterMatcher(
     std::size_t size() const noexcept;
 
     const AdapterMatcherOptions&
-        options() const noexcept;
+    options() const noexcept;
+
+    const std::optional<BitEditPattern>& reverse_bit_pattern(std::size_t i) const {
+        return reverse_bit_patterns_.at(i);
+    }
 
 private:
 
@@ -115,6 +123,9 @@ private:
     // Immutable precomputed reference masks.
     std::vector<std::optional<BitEditPattern>>
         bit_patterns_;
+
+    // Precompiled reversed reference for lossless semiglobal start screening.
+    std::vector<std::optional<BitEditPattern>> reverse_bit_patterns_;
 
 std::vector<std::string> sequences_;
 
