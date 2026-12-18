@@ -62,3 +62,9 @@ Use the archived production run JSON and exact effective settings (including ori
 ## Pre-execution inspection and validation
 
 See the [Pre-execution Inspection and Validation guide](pre_execution.md) for configuration inspection, synthetic molecular testing, physical input preflight, limited execution and recommended validation workflows.
+
+## RC3 release qualification (P13)
+
+The release build passed CTest (4/4), installed regression groups (7/7 for RC3 and 7/7 for P12), and additional feature/progress integration tests (13/13). The cluster package passed relocation and conflicting-environment smoke tests. Bounded physical-data comparisons against qualified P12 showed equivalent molecular multisets, cell counts, sequence/quality content, output partitions, and Illumina mate associations: 400,000 Illumina IL4 and 3,200,000 Ultima UG32 input read sets per executable. Assignment counts were 344,953 and 2,616,562, respectively. Automatic calibration and progress accounting passed on both workloads. Numeric counters can differ between unordered executions.
+
+A follow-up Illumina performance review used three paired runs of eight million read sets each with fixed allocation `2,8,12,4`. Median paired RC3/P12 production throughput was 97.94%; aggregate molecular equivalence passed. This supports comparable throughput, not a claim of improvement. The earlier sustained P11 results remain the evidence for high-throughput capacity. No full-wafer performance guarantee is implied.

@@ -2196,6 +2196,7 @@
                         "compression": {
                             "enum": [
                                 "gzip",
+                                "bgzf",
                                 "none"
                             ]
                         },

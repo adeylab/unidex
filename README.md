@@ -4,6 +4,16 @@ Universal, configuration-driven demultiplexing of combinatorially indexed sequen
 
 ## Quick start
 
+On Ravnica, select the versioned RC3 module without activating a Conda environment:
+
+```bash
+module unload unidex
+module load unidex/2.0.0-rc3
+unidex --version
+```
+
+For other installations, see the [installation guide](docs/installation.md).
+
 ```bash
 unidex --help
 unidex --list-modes
